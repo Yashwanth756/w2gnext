@@ -1,6 +1,7 @@
 import json
 import math
 import threading
+from urllib.parse import urlsplit
 
 from flask import request
 
@@ -17,9 +18,21 @@ def register_signaling(app, sock):
     limit_lock = threading.RLock()
 
     def origin_allowed():
-        origin = request.headers.get("Origin")
-        allowed = app.config.get("APP_ORIGIN", "")
-        return bool(origin and allowed and origin.rstrip("/") == allowed.rstrip("/"))
+        origin = request.headers.get("Origin", "")
+        try:
+            parsed = urlsplit(origin)
+        except ValueError:
+            return False
+        return bool(
+            parsed.scheme in {"http", "https"}
+            and parsed.netloc
+            and parsed.netloc.casefold() == request.host.casefold()
+            and parsed.path in {"", "/"}
+            and not parsed.query
+            and not parsed.fragment
+            and not parsed.username
+            and not parsed.password
+        )
 
     def send(ws, payload):
         try:

@@ -11,7 +11,6 @@ def create_app(test_config=None):
     app = Flask(__name__, template_folder="templates", static_folder="static")
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY", "development-only-change-me"),
-        APP_ORIGIN=os.environ.get("APP_ORIGIN", "http://localhost:5000"),
         MAX_ROOM_SIZE=int(os.environ.get("MAX_ROOM_SIZE", "4")),
         ROOM_TTL_MINUTES=int(os.environ.get("ROOM_TTL_MINUTES", "240")),
         MAX_CHAT_MESSAGES=int(os.environ.get("MAX_CHAT_MESSAGES", "200")),

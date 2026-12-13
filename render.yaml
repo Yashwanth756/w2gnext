@@ -8,8 +8,6 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
-      - key: APP_ORIGIN
-        sync: false
       - key: MAX_ROOM_SIZE
         value: 4
       - key: ROOM_TTL_MINUTES

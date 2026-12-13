@@ -1,6 +1,6 @@
 # Render deployment
 
-Create one Python Web Service from `render.yaml`. Use the start command with one Gunicorn worker and gthread. Persistent WebSockets use the same origin and port. Set `APP_ORIGIN` to the exact Render HTTPS origin.
+Create one Python Web Service from `render.yaml`. Use the start command with one Gunicorn worker and gthread. Persistent WebSockets use the same origin and port. The WebSocket endpoint validates the browser `Origin` against the request host, so a stale configured origin cannot block a same-origin connection and cross-origin hosts are rejected.
 
 The free tier may sleep, then lose all rooms. Always-on is recommended for a dependable 2–4 person session.
 

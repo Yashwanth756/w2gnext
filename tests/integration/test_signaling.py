@@ -5,9 +5,11 @@ import subprocess
 import sys
 import time
 import urllib.request
+from urllib.parse import urlsplit
 
 import pytest
 from simple_websocket import Client
+from simple_websocket import ConnectionClosed
 
 
 @pytest.fixture(scope="module")
@@ -17,7 +19,7 @@ def signaling_server():
         port = sock.getsockname()[1]
     origin = f"http://127.0.0.1:{port}"
     env = os.environ.copy()
-    env["APP_ORIGIN"] = origin
+    env["APP_ORIGIN"] = "https://stale-origin.example"
     process = subprocess.Popen(
         [
             sys.executable, "-m", "gunicorn", "wsgi:app",
@@ -61,6 +63,40 @@ def receive_json(client):
     return json.loads(message)
 
 
+def websocket_headers(origin, browser_origin=None):
+    parsed = urlsplit(origin)
+    return {
+        "Origin": browser_origin or f"{parsed.scheme}://{parsed.hostname}",
+    }
+
+
+def close_client(client):
+    try:
+        client.close()
+    except ConnectionClosed:
+        pass
+
+
+def test_origin_check_allows_same_host_despite_stale_config_and_rejects_other_hosts(signaling_server):
+    endpoint = signaling_server.replace("http://", "ws://") + "/ws"
+
+    same_origin = Client.connect(endpoint, headers=websocket_headers(signaling_server))
+    try:
+        same_origin.send(json.dumps({"type":"join", "room":"MISSING1", "name":"Test"}))
+        assert receive_json(same_origin)["code"] == "join_failed"
+    finally:
+        close_client(same_origin)
+
+    cross_origin = Client.connect(
+        endpoint,
+        headers=websocket_headers(signaling_server, "https://attacker.example"),
+    )
+    try:
+        assert receive_json(cross_origin)["code"] == "origin_denied"
+    finally:
+        close_client(cross_origin)
+
+
 def test_websocket_join_chat_and_peer_signaling(signaling_server):
     origin = signaling_server
     with urllib.request.urlopen(
@@ -75,7 +111,7 @@ def test_websocket_join_chat_and_peer_signaling(signaling_server):
 
     host = Client.connect(
         origin.replace("http://", "ws://") + "/ws",
-        headers={"Origin":origin},
+        headers=websocket_headers(origin),
     )
     guest = None
     try:
@@ -92,7 +128,7 @@ def test_websocket_join_chat_and_peer_signaling(signaling_server):
 
         guest = Client.connect(
             origin.replace("http://", "ws://") + "/ws",
-            headers={"Origin":origin},
+            headers=websocket_headers(origin),
         )
         guest.send(json.dumps({
             "type":"join",

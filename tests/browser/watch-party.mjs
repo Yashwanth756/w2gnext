@@ -16,7 +16,7 @@ const app = spawn(
   ".venv/bin/python",
   ["-m","gunicorn","wsgi:app","--bind",`127.0.0.1:${port}`,"--workers","1",
    "--worker-class","gthread","--threads","20","--log-level","error"],
-  {env:{...process.env, APP_ORIGIN:origin}, stdio:"ignore"},
+  {env:{...process.env, APP_ORIGIN:"https://stale-origin.example"}, stdio:"ignore"},
 );
 
 let browser;

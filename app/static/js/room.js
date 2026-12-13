@@ -252,6 +252,12 @@ async function handleMessage(payload) {
       socket.close();
       break;
     case "error":
+      if (payload.code === "origin_denied") {
+        manuallyClosed = true;
+        showToast("Connection blocked. Open the room from this app's own domain.");
+        socket.close();
+        break;
+      }
       showToast(payload.message || payload.code);
       if (payload.code === "join_failed") {
         document.querySelector("#chat-input").disabled = true;
