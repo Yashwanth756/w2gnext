@@ -152,11 +152,12 @@ try {
   await guest.locator("#camera-select").selectOption({label:"Guest"});
   assert.equal(await guestCameraOverlay.isVisible(), true);
   await host.waitForFunction(
-    ()=>[...document.querySelectorAll(".participant video")]
-      .some(video=>video.srcObject?.getVideoTracks().length > 0),
+    ()=>[...document.querySelector("#camera-select").options]
+      .some(option=>option.text === "Guest"),
     null,
     {timeout:20000},
   );
+  assert.equal(await host.locator("#participant-tiles video").count(), 0);
   await showControls(host);
   await host.locator("#camera-button").click();
   await host.waitForFunction(
@@ -182,9 +183,10 @@ try {
   const remoteCameraLeft = await remoteCameraOverlay.evaluate(element=>element.style.left);
   assert.notEqual(remoteCameraLeft, "");
   const beforeResize = await remoteCameraOverlay.boundingBox();
-  await host.mouse.move(beforeResize.x + beforeResize.width - 3, beforeResize.y + beforeResize.height - 3);
+  const resizeHandle = await remoteCameraOverlay.locator(".camera-resize-handle").boundingBox();
+  await host.mouse.move(resizeHandle.x + 12, resizeHandle.y + 12);
   await host.mouse.down();
-  await host.mouse.move(beforeResize.x + beforeResize.width + 24, beforeResize.y + beforeResize.height + 24);
+  await host.mouse.move(resizeHandle.x + 36, resizeHandle.y + 36);
   await host.mouse.up();
   const afterResize = await remoteCameraOverlay.boundingBox();
   assert.ok(afterResize.width > beforeResize.width || afterResize.height > beforeResize.height);
@@ -293,7 +295,7 @@ try {
   await guest.locator("#play-button").click();
   await host.waitForFunction(()=>document.querySelector("#movie-source").paused, null, {timeout:5000});
   await guest.waitForFunction(
-    ()=>document.querySelector("#play-button").textContent === "▶",
+    ()=>document.querySelector("#play-button").getAttribute("aria-label") === "Play",
     null,
     {timeout:5000},
   );

@@ -139,6 +139,38 @@ function attachCameraDrag(overlay, handle) {
   });
 }
 
+function attachCameraResize(overlay, handle) {
+  handle.addEventListener("pointerdown", event=>{
+    event.preventDefault();
+    event.stopPropagation();
+    const bounds = overlay.getBoundingClientRect();
+    const stageBounds = stage.getBoundingClientRect();
+    const startWidth = bounds.width;
+    const startHeight = bounds.height;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    handle.setPointerCapture(event.pointerId);
+    const resize = moveEvent=>{
+      const left = bounds.left - stageBounds.left;
+      const top = bounds.top - stageBounds.top;
+      const maxWidth = Math.max(125, stage.clientWidth - left);
+      const maxHeight = Math.max(90, stage.clientHeight - top);
+      const width = Math.min(maxWidth, Math.max(125, startWidth + moveEvent.clientX - startX));
+      const height = Math.min(maxHeight, Math.max(90, startHeight + moveEvent.clientY - startY));
+      overlay.style.width = `${width}px`;
+      overlay.style.height = `${height}px`;
+    };
+    const finish = ()=>{
+      handle.removeEventListener("pointermove", resize);
+      handle.removeEventListener("pointerup", finish);
+      handle.removeEventListener("pointercancel", finish);
+    };
+    handle.addEventListener("pointermove", resize);
+    handle.addEventListener("pointerup", finish);
+    handle.addEventListener("pointercancel", finish);
+  });
+}
+
 function upsertCameraFeed(id, label, stream, track) {
   let feed = cameraFeeds.get(id);
   if (!feed) {
@@ -150,8 +182,15 @@ function upsertCameraFeed(id, label, stream, track) {
     const hideButton = document.createElement("button");
     hideButton.type = "button";
     hideButton.setAttribute("aria-label", "Hide this camera feed");
-    hideButton.textContent = "×";
+    hideButton.title = "Hide this camera feed";
+    hideButton.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>';
     const video = document.createElement("video");
+    const resizeHandle = document.createElement("button");
+    resizeHandle.type = "button";
+    resizeHandle.className = "camera-resize-handle";
+    resizeHandle.setAttribute("aria-label", "Resize camera feed");
+    resizeHandle.title = "Resize camera feed";
+    resizeHandle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v6h-6M21 21l-8-8M15 21l6-6"/></svg>';
     const index = cameraFeeds.size;
     overlay.style.left = index % 2 === 0 ? "3%" : "52%";
     overlay.style.top = index < 2 ? "3%" : "52%";
@@ -160,11 +199,12 @@ function upsertCameraFeed(id, label, stream, track) {
     video.playsInline = true;
     video.muted = true;
     header.append(title, hideButton);
-    overlay.append(header, video);
+    overlay.append(header, video, resizeHandle);
     cameraOverlays.append(overlay);
     feed = {overlay, title, video, track, name:label};
     cameraFeeds.set(id, feed);
     attachCameraDrag(overlay, header);
+    attachCameraResize(overlay, resizeHandle);
     hideButton.addEventListener("click", ()=>{
       if (cameraSelect.value === "all") {
         hiddenCameraFeeds.add(id);
@@ -299,23 +339,22 @@ function connect() {
   currentSocket.addEventListener("error", () => showToast("Signaling connection error"));
 }
 
-function addTile(id, label, stream) {
+function addTile(id, label) {
   let tile = document.querySelector(`[data-participant="${CSS.escape(id)}"]`);
   if (!tile) {
     tile = document.createElement("article");
     tile.className = "participant";
     tile.dataset.participant = id;
-    const video = document.createElement("video");
-    video.playsInline = true;
-    video.autoplay = true;
-    video.muted = true;
+    const avatar = document.createElement("span");
+    avatar.className = "participant-avatar";
+    avatar.setAttribute("aria-hidden", "true");
     const participantLabel = document.createElement("span");
     participantLabel.className = "participant-name";
-    tile.append(video, participantLabel);
+    tile.append(avatar, participantLabel);
     participantTiles.append(tile);
   }
+  tile.querySelector(".participant-avatar").textContent = label.slice(0,1).toUpperCase();
   tile.querySelector(".participant-name").textContent = label;
-  if (stream) tile.querySelector("video").srcObject = stream;
   return tile;
 }
 
@@ -357,6 +396,7 @@ async function startMicrophone() {
     mesh?.addLocalTracks(micStream, "microphone");
     micButton.classList.add("active");
     micButton.setAttribute("aria-label", "Mute microphone");
+    micButton.title = "Mute microphone";
   } catch (error) {
     showToast(`Microphone unavailable: ${error.message}`);
     micButton.classList.remove("active");
@@ -370,11 +410,11 @@ async function toggleCamera() {
       track.enabled = !track.enabled;
       cameraButton.classList.toggle("active", track.enabled);
       cameraButton.setAttribute("aria-label", track.enabled ? "Turn camera off" : "Turn camera on");
+      cameraButton.title = track.enabled ? "Turn camera off" : "Turn camera on";
       if (track.enabled) {
-        addTile(participantId, name, cameraStream);
+        addTile(participantId, name);
         upsertCameraFeed(participantId, name, cameraStream, track);
       } else {
-        document.querySelector(`[data-participant="${CSS.escape(participantId)}"]`)?.remove();
         updateCameraPicker();
       }
     }
@@ -386,10 +426,11 @@ async function toggleCamera() {
       audio:false,
     });
     mesh?.addLocalTracks(cameraStream, "camera");
-    addTile(participantId, name, cameraStream);
+    addTile(participantId, name);
     upsertCameraFeed(participantId, name, cameraStream, cameraStream.getVideoTracks()[0]);
     cameraButton.classList.add("active");
     cameraButton.setAttribute("aria-label", "Turn camera off");
+    cameraButton.title = "Turn camera off";
   } catch (error) {
     showToast(`Camera unavailable: ${error.message}`);
   }
@@ -586,7 +627,12 @@ function renderPlayback(playback) {
   if (duration > 0) seekBar.value = String(Math.max(0, Math.min(100, position / duration * 100)));
   seekBar.disabled = duration <= 0;
   timeLabel.textContent = `${formatTime(position)} / ${formatTime(duration)}`;
-  document.querySelector("#play-button").textContent = playback.state === "play" ? "Ⅱ" : "▶";
+  const playButton = document.querySelector("#play-button");
+  const playing = playback.state === "play";
+  playButton.setAttribute("aria-label", playing ? "Pause" : "Play");
+  playButton.title = playing ? "Pause" : "Play";
+  playButton.querySelector(".play-icon").hidden = playing;
+  playButton.querySelector(".pause-icon").hidden = !playing;
 }
 
 function currentDuration() {
@@ -732,6 +778,7 @@ micButton.addEventListener("click", async ()=>{
   micStream.getAudioTracks().forEach(track=>track.enabled=enabled);
   micButton.classList.toggle("active", enabled);
   micButton.setAttribute("aria-label", enabled ? "Mute microphone" : "Unmute microphone");
+  micButton.title = enabled ? "Mute microphone" : "Unmute microphone";
 });
 cameraButton.addEventListener("click", toggleCamera);
 cameraSelect.addEventListener("change", ()=>{
@@ -766,6 +813,10 @@ document.querySelector("#audio-button").addEventListener("click", async ()=>{
     await movie.enableAudio();
     await Promise.all([remoteAudio.play(), remoteMovieAudio.play()]);
     if (!isPresenter) await roomVideo.play().catch(()=>{});
+    const audioButton = document.querySelector("#audio-button");
+    audioButton.classList.add("active");
+    audioButton.setAttribute("aria-label", "Audio enabled");
+    audioButton.title = "Audio enabled";
     showToast("Call and movie audio enabled");
   } catch (error) {
     showToast(`Audio could not be enabled: ${error.message}`);
@@ -799,6 +850,7 @@ document.addEventListener("fullscreenchange", ()=>{
     "aria-label",
     fullscreen ? "Exit fullscreen" : "Enter fullscreen",
   );
+  document.querySelector("#fullscreen-button").title = fullscreen ? "Exit fullscreen" : "Enter fullscreen";
 });
 
 const chatDragHandle = document.querySelector("#chat-drag-handle");
@@ -841,9 +893,7 @@ window.addEventListener("remote-track", event=>{
   }
   if (role === "camera") {
     const tileStream = new MediaStream([track]);
-    const tile = addTile(peerId, label, tileStream);
-    tile.querySelector("video").muted = true;
-    tile.querySelector("video").play().catch(()=>{});
+    addTile(peerId, label);
     upsertCameraFeed(peerId, label, tileStream, track);
   }
 });

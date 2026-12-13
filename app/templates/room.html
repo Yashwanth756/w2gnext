@@ -9,12 +9,17 @@
       <h1 id="room-title">Watch party</h1>
     </div>
     <div class="room-actions">
-      <button id="participants-button" class="icon-button" aria-label="Toggle participant tiles">People</button>
+      <button id="participants-button" class="icon-button" aria-label="Toggle participant list" title="Toggle participant list">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      </button>
       <label id="host-file-label" class="share-button">
-        Share a movie
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="13" height="16" rx="2"/><path d="m16 10 5-3v10l-5-3z"/><path d="M7 8h5M7 12h5M7 16h3"/></svg>
+        <span>Share a movie</span>
         <input id="host-file" type="file" accept="video/*,.mkv,.avi,.mov,.wmv,.flv,.ts,.m2ts">
       </label>
-      <button id="invite-button" class="icon-button" aria-label="Copy invitation">Invite</button>
+      <button id="invite-button" class="icon-button" aria-label="Copy invitation link" title="Copy invitation link">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.07 0l3-3A5 5 0 0 0 13 2.93l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3A5 5 0 0 0 11 21.07l1.71-1.71"/></svg>
+      </button>
     </div>
   </header>
 
@@ -29,26 +34,48 @@
     <div id="camera-overlays" class="camera-overlays"></div>
     <div class="movie-controls" id="movie-controls" hidden>
       <div class="control-tools-row">
-        <nav class="call-bar" aria-label="Call controls">
-          <button id="mic-button" class="call-button active" aria-label="Microphone">🎙</button>
-          <button id="camera-button" class="call-button" aria-label="Camera">▣</button>
-          <button id="chat-button" class="call-button" aria-label="Chat">•••</button>
-          <button id="audio-button" class="call-button" aria-label="Enable audio">♪</button>
-        </nav>
+        <div class="call-tools">
+          <span class="controls-caption">Call</span>
+          <nav class="call-bar" aria-label="Call controls">
+            <button id="mic-button" class="call-button active" aria-label="Mute microphone" title="Mute microphone">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>
+            </button>
+            <button id="camera-button" class="call-button" aria-label="Turn camera on" title="Turn camera on">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3z"/></svg>
+            </button>
+            <button id="chat-button" class="call-button" aria-label="Open chat" title="Open chat">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5 8.4 8.4 0 0 1-4-.99L3 21l1.99-5.5a8.4 8.4 0 0 1-.99-4A8.5 8.5 0 0 1 12.5 3h.5a8.5 8.5 0 0 1 8 8z"/></svg>
+            </button>
+            <button id="audio-button" class="call-button" aria-label="Enable audio" title="Enable audio">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
+            </button>
+          </nav>
+        </div>
         <label class="camera-picker" for="camera-select">
-          Camera on movie
+          <span class="controls-caption">On-screen camera</span>
           <select id="camera-select" aria-label="Choose camera feed to show on movie" disabled>
-          <option value="all" selected>All camera feeds</option>
+            <option value="all" selected>All camera feeds</option>
             <option value="">No camera overlay</option>
           </select>
         </label>
       </div>
       <div class="transport-row">
-        <button id="back-button" aria-label="Back 10 seconds">−10</button>
-        <button id="play-button" aria-label="Play">▶</button>
-        <button id="forward-button" aria-label="Forward 10 seconds">+10</button>
-        <button id="fit-button" aria-label="Toggle video fit">Fit</button>
-        <button id="fullscreen-button" aria-label="Enter fullscreen">⛶</button>
+        <button id="back-button" aria-label="Back 10 seconds" title="Back 10 seconds">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5"/><path d="M10 10v5M10 10l-1.5 1M14 15v-5l-2 2"/></svg>
+        </button>
+        <button id="play-button" aria-label="Play" title="Play">
+          <svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 12 7-12 7z"/></svg>
+          <svg class="pause-icon" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M8 5h3v14H8zM15 5h3v14h-3z"/></svg>
+        </button>
+        <button id="forward-button" aria-label="Forward 10 seconds" title="Forward 10 seconds">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/><path d="M10 10v5M10 10l-1.5 1M14 15v-5l-2 2"/></svg>
+        </button>
+        <button id="fit-button" aria-label="Toggle video fit" title="Toggle video fit">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+        </button>
+        <button id="fullscreen-button" aria-label="Enter fullscreen" title="Enter fullscreen">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+        </button>
       </div>
       <div class="seek-row">
         <input id="seek-bar" type="range" min="0" max="100" value="0" aria-label="Movie position">
@@ -64,11 +91,16 @@
       </div>
     </div>
     <aside id="chat-panel" class="chat-panel" aria-label="Chat" hidden>
-      <header id="chat-drag-handle"><h2>Chat</h2><button id="chat-close" aria-label="Close chat">×</button></header>
+      <header id="chat-drag-handle">
+        <h2>Chat</h2>
+        <button id="chat-close" aria-label="Close chat" title="Close chat">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>
+        </button>
+      </header>
       <div id="chat-messages" class="chat-messages"></div>
       <form id="chat-form">
         <input id="chat-input" maxlength="500" autocomplete="off" placeholder="Message">
-        <button type="submit">Send</button>
+        <button type="submit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></svg><span>Send</span></button>
       </form>
     </aside>
   </section>
