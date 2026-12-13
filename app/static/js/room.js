@@ -246,6 +246,21 @@ function updateScreenShareButton() {
   screenShareButton.classList.toggle("sharing", sharing);
 }
 
+function screenShareUnavailableMessage() {
+  if (!window.isSecureContext) {
+    return "Screen sharing requires HTTPS. Open this room from its secure HTTPS address.";
+  }
+  const userAgent = navigator.userAgent;
+  if (/android/i.test(userAgent)) {
+    return "This Android browser does not expose screen capture to web apps. Use a native app with Android screen-capture support or share from a supported desktop browser.";
+  }
+  if (/iPhone|iPad|iPod/i.test(userAgent) ||
+      (/Macintosh/i.test(userAgent) && navigator.maxTouchPoints > 1)) {
+    return "This iPhone or iPad browser does not expose screen capture. Update iOS, open this room in Safari, then choose Start Broadcast and Safari in the screen-broadcast picker.";
+  }
+  return "This browser does not support screen sharing. Try an up-to-date supported browser over HTTPS.";
+}
+
 function showLocalScreen() {
   if (!screenStream) return;
   roomVideo.srcObject = screenStream;
@@ -277,7 +292,7 @@ async function stopScreenShare({notify=true, showStatus=true}={}) {
 
 async function startScreenShare() {
   if (!navigator.mediaDevices?.getDisplayMedia) {
-    showToast("Screen sharing requires a supported browser and a secure connection (HTTPS)");
+    showToast(screenShareUnavailableMessage());
     return;
   }
   let stream;
@@ -285,6 +300,7 @@ async function startScreenShare() {
     stream = await navigator.mediaDevices.getDisplayMedia({
       video:{frameRate:{ideal:30,max:60}},
       audio:true,
+      systemAudio:"include",
     });
     const videoTrack = stream.getVideoTracks()[0];
     if (!videoTrack) throw new Error("The browser did not provide a screen video track.");
@@ -318,7 +334,10 @@ async function startScreenShare() {
     } else {
       stream?.getTracks().forEach(track=>track.stop());
     }
-    showToast(`Could not share the screen: ${error.message}`);
+    const message = error.name === "NotAllowedError"
+      ? "Screen sharing was cancelled or not allowed. Approve the browser/system screen-broadcast prompt and try again."
+      : `Could not share the screen: ${error.message}`;
+    showToast(message);
   }
 }
 

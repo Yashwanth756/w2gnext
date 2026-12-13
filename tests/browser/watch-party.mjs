@@ -455,7 +455,8 @@ try {
   await host.locator("#screen-share-button").click();
   await host.waitForFunction(
     ()=>window.__screenShareConstraints?.audio === true &&
-      window.__screenShareConstraints.video.frameRate.ideal === 30,
+      window.__screenShareConstraints.video.frameRate.ideal === 30 &&
+      window.__screenShareConstraints.systemAudio === "include",
     null,
     {timeout:5000},
   );
@@ -492,6 +493,34 @@ try {
   await host.locator("#screen-share-button").click();
   await guest.waitForFunction(()=>document.querySelector("#movie-video").srcObject === null, null, {timeout:10000});
   assert.equal(await host.locator("#screen-share-button span").textContent(), "Share screen");
+  await host.evaluate(()=>{
+    Object.defineProperty(navigator, "userAgent", {
+      configurable:true,
+      value:"Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36",
+    });
+    Object.defineProperty(navigator.mediaDevices, "getDisplayMedia", {
+      configurable:true,
+      value:undefined,
+    });
+  });
+  await host.locator("#screen-share-button").click();
+  await host.waitForFunction(
+    ()=>document.querySelector("#toast").textContent.includes("Android browser does not expose screen capture"),
+    null,
+    {timeout:5000},
+  );
+  await host.evaluate(()=>{
+    Object.defineProperty(navigator, "userAgent", {
+      configurable:true,
+      value:"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
+    });
+  });
+  await host.locator("#screen-share-button").click();
+  await host.waitForFunction(
+    ()=>document.querySelector("#toast").textContent.includes("Update iOS, open this room in Safari"),
+    null,
+    {timeout:5000},
+  );
 
   const webrtcErrors = await Promise.all([host,guest].map(page=>page.evaluate(()=>window.__webrtcErrors)));
   assert.deepEqual(webrtcErrors.flat(), [], "WebRTC negotiation and quality updates should succeed");

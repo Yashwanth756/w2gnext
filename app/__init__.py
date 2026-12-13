@@ -18,6 +18,7 @@ def create_app(test_config=None):
         TURN_URLS=[x.strip() for x in os.environ.get("TURN_URLS", "").split(",") if x.strip()],
         TURN_USERNAME=os.environ.get("TURN_USERNAME", ""),
         TURN_CREDENTIAL=os.environ.get("TURN_CREDENTIAL", ""),
+        TURN_SHARED_SECRET=os.environ.get("TURN_SHARED_SECRET", ""),
     )
     if test_config:
         app.config.update(test_config)

@@ -1,5 +1,8 @@
+import base64
+import hashlib
+import hmac
 import json
-import os
+import time
 
 from flask import jsonify, render_template, request
 
@@ -51,9 +54,20 @@ def build_ice_config(app):
         server = {
             "urls": app.config["TURN_URLS"],
         }
-        if app.config["TURN_USERNAME"]:
-            server["username"] = app.config["TURN_USERNAME"]
-        if app.config["TURN_CREDENTIAL"]:
-            server["credential"] = app.config["TURN_CREDENTIAL"]
+        shared_secret = app.config["TURN_SHARED_SECRET"]
+        if shared_secret:
+            username = f"{int(time.time()) + 3600}:w2gnext"
+            credential = hmac.new(
+                shared_secret.encode("utf-8"),
+                username.encode("utf-8"),
+                hashlib.sha1,
+            ).digest()
+            server["username"] = username
+            server["credential"] = base64.b64encode(credential).decode("ascii")
+        else:
+            if app.config["TURN_USERNAME"]:
+                server["username"] = app.config["TURN_USERNAME"]
+            if app.config["TURN_CREDENTIAL"]:
+                server["credential"] = app.config["TURN_CREDENTIAL"]
         servers.append(server)
     return {"iceServers": servers}
