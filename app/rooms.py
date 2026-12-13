@@ -80,8 +80,9 @@ class RoomStore:
             room = self.rooms.get(room_id)
             if not room:
                 return None, "Room not found"
-            if (not isinstance(invite_token, str) or not invite_token.isascii()
-                    or not hmac.compare_digest(room["invite_token"], invite_token)):
+            if (invite_token is not None
+                    and (not isinstance(invite_token, str) or not invite_token.isascii()
+                         or not hmac.compare_digest(room["invite_token"], invite_token))):
                 return None, "Invalid invitation link"
             if not hmac.compare_digest(room["password"].encode(), password.encode()):
                 return None, "Incorrect room password"

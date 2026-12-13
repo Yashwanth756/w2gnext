@@ -16,7 +16,7 @@ class JoinMessage(BaseModel):
     room: str = Field(min_length=4, max_length=4, pattern=r"[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}")
     name: str = Field(min_length=1, max_length=24)
     password: str = Field(default="", max_length=128)
-    invite_token: str = Field(min_length=40, max_length=128)
+    invite_token: Optional[str] = Field(default=None, min_length=40, max_length=128)
     host_token: Optional[str] = Field(default=None, max_length=128)
     reconnect_token: Optional[str] = Field(default=None, max_length=128)
 

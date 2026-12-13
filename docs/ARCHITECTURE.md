@@ -11,7 +11,7 @@ The current presenter's browser opens a local object URL for the selected file. 
 - Optional host camera track
 - One peer connection for each participant pair
 
-Participants receive remote tracks in a mesh, not seekable media. Playback requests are assigned server-side sequence numbers and sent to the presenter, whose local player applies them; periodic playback state keeps room controls aligned. Video quality presets configure sender bitrate and resolution scaling per peer. There is no movie HTTP endpoint and movie bytes never enter Flask. A four-character room code is not an access credential: joining also requires the unguessable invitation token carried in the URL fragment.
+Participants receive remote tracks in a mesh, not seekable media. Playback requests are assigned server-side sequence numbers and sent to the presenter, whose local player applies them; periodic playback state keeps room controls aligned. Video quality presets configure sender bitrate and resolution scaling per peer. There is no movie HTTP endpoint and movie bytes never enter Flask. Participants can join with the four-character room code and a display name; a room may additionally require its optional password. Invitation links remain available but are not required.
 
 ## Format decision tree
 

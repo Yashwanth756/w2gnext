@@ -1,6 +1,6 @@
 # Watch Together
 
-Private, mobile-first Flask watch parties for 2–4 people. Each room uses a short four-character code plus an unguessable invitation token in the URL fragment. Any participant can take over movie presentation after confirmation; the selected file stays on that participant's device and streams browser-to-browser through WebRTC. Flask only serves the app and relays signaling. There is no database, Redis, file upload endpoint, or persistent chat.
+Mobile-first Flask watch parties for 2–4 people. Join with the four-character room code and your name; rooms may also be protected by an optional password. Invitation links are available for convenience. Any participant can take over movie presentation after confirmation; the selected file stays on that participant's device and streams browser-to-browser through WebRTC. Flask only serves the app and relays signaling. There is no database, Redis, file upload endpoint, or persistent chat.
 
 ## Quick start
 
@@ -12,7 +12,7 @@ cp .env.example .env
 flask --app wsgi run --debug
 ```
 
-Open `http://localhost:5000`, create a room, copy the invitation URL, and choose a local movie to present. Playback commands from any participant are routed to the presenter and synced to the room. For real camera/microphone testing use HTTPS or localhost.
+Open `http://localhost:5000`, create a room, then share its code or invitation URL. Participants enter the code and their name to join. Playback commands from any participant are routed to the presenter and synced to the room. For real camera/microphone testing use HTTPS or localhost.
 
 ## Production
 

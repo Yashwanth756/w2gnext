@@ -82,7 +82,12 @@ try {
   await host.locator("#create-room").click();
   await host.locator(".room-shell").waitFor({timeout:10000});
   const roomUrl = host.url();
-  await guest.goto(roomUrl, {waitUntil:"domcontentloaded"});
+  const roomCode = new URL(roomUrl).pathname.split("/").at(-1);
+  await guest.goto(origin);
+  await guest.locator("#display-name").fill("Guest");
+  await guest.locator("#join-room-code").fill(roomCode.toLowerCase());
+  await guest.locator("#join-room").click();
+  await guest.locator(".room-shell").waitFor({timeout:10000});
 
   try {
     await host.waitForFunction(()=>document.querySelectorAll(".participant").length >= 1, null, {timeout:8000});
@@ -112,6 +117,18 @@ try {
   assert.equal(await host.locator("#mic-button").getAttribute("aria-label"), "Mute microphone");
 
   await guest.locator("#camera-button").click();
+  await guest.locator("#camera-overlay").waitFor({state:"visible",timeout:5000});
+  assert.equal(await guest.locator("#camera-overlay").evaluate(element=>getComputedStyle(element).resize), "both");
+  const cameraHandle = await guest.locator("#camera-drag-handle").boundingBox();
+  await guest.mouse.move(cameraHandle.x + 80, cameraHandle.y + 15);
+  await guest.mouse.down();
+  await guest.mouse.move(cameraHandle.x + 120, cameraHandle.y + 45);
+  await guest.mouse.up();
+  assert.notEqual(await guest.locator("#camera-overlay").evaluate(element=>element.style.left), "");
+  await guest.locator("#camera-hide-button").click();
+  assert.equal(await guest.locator("#camera-overlay").isHidden(), true);
+  await guest.locator("#camera-show-button").click();
+  assert.equal(await guest.locator("#camera-overlay").isVisible(), true);
   await host.waitForFunction(
     ()=>[...document.querySelectorAll(".participant video")]
       .some(video=>video.srcObject?.getVideoTracks().length > 0),
@@ -127,7 +144,11 @@ try {
   await guest.getByText("browser test chat").waitFor({timeout:5000});
 
   await host.locator("#chat-close").click();
+  await guest.locator("#chat-input").fill("transparent message notification");
+  await guest.locator("#chat-form button[type=submit]").click();
   await guest.locator("#chat-close").click();
+  await host.locator("#chat-notification").waitFor({state:"visible",timeout:5000});
+  await host.waitForFunction(()=>document.querySelector("#chat-notification").hidden, null, {timeout:8000});
   await host.locator("#stage").click();
   const bytes = await host.evaluate(async ()=>{
     const canvas = document.createElement("canvas");
@@ -234,7 +255,7 @@ try {
   assert.notEqual(await host.locator("#chat-panel").evaluate(element=>element.style.left), "");
   await host.locator("#chat-close").click();
   await host.locator("#fullscreen-button").click();
-  await host.waitForFunction(()=>Boolean(document.fullscreenElement), null, {timeout:5000});
+  await host.waitForFunction(()=>document.fullscreenElement?.id === "stage", null, {timeout:5000});
   await host.locator("#fullscreen-button").click();
   await host.waitForFunction(()=>!document.fullscreenElement, null, {timeout:5000});
 

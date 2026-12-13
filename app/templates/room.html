@@ -25,6 +25,15 @@
       <h2 id="stage-status">Waiting for the host</h2>
       <p id="stage-detail">Anyone can present a movie from their device. It is never uploaded.</p>
     </div>
+    <button id="chat-notification" class="chat-notification" type="button" hidden></button>
+    <div id="camera-overlay" class="camera-overlay" hidden>
+      <header id="camera-drag-handle">
+        <span>Camera preview</span>
+        <button id="camera-hide-button" type="button" aria-label="Hide camera preview">×</button>
+      </header>
+      <video id="local-camera-preview" autoplay playsinline muted></video>
+    </div>
+    <button id="camera-show-button" class="camera-show-button" type="button" hidden>Show camera</button>
     <div class="movie-controls" id="movie-controls" hidden>
       <div class="transport-row">
         <button id="back-button" aria-label="Back 10 seconds">−10</button>
@@ -46,25 +55,23 @@
         </select>
       </div>
     </div>
+    <nav class="call-bar" aria-label="Call controls">
+      <button id="mic-button" class="call-button active" aria-label="Microphone">🎙</button>
+      <button id="camera-button" class="call-button" aria-label="Camera">▣</button>
+      <button id="chat-button" class="call-button" aria-label="Chat">•••</button>
+      <button id="audio-button" class="call-button" aria-label="Enable audio">♪</button>
+    </nav>
+    <aside id="chat-panel" class="chat-panel" aria-label="Chat" hidden>
+      <header id="chat-drag-handle"><h2>Chat</h2><button id="chat-close" aria-label="Close chat">×</button></header>
+      <div id="chat-messages" class="chat-messages"></div>
+      <form id="chat-form">
+        <input id="chat-input" maxlength="500" autocomplete="off" placeholder="Message">
+        <button type="submit">Send</button>
+      </form>
+    </aside>
   </section>
 
   <section class="participants" id="participant-tiles" aria-label="Participants"></section>
-
-  <nav class="call-bar" aria-label="Call controls">
-    <button id="mic-button" class="call-button active" aria-label="Microphone">🎙</button>
-    <button id="camera-button" class="call-button" aria-label="Camera">▣</button>
-    <button id="chat-button" class="call-button" aria-label="Chat">•••</button>
-    <button id="audio-button" class="call-button" aria-label="Enable audio">♪</button>
-  </nav>
-
-  <aside id="chat-panel" class="chat-panel" aria-label="Chat" hidden>
-    <header id="chat-drag-handle"><h2>Chat</h2><button id="chat-close" aria-label="Close chat">×</button></header>
-    <div id="chat-messages" class="chat-messages"></div>
-    <form id="chat-form">
-      <input id="chat-input" maxlength="500" autocomplete="off" placeholder="Message">
-      <button type="submit">Send</button>
-    </form>
-  </aside>
 
   <section id="compatibility" class="compatibility" hidden>
     <strong id="compatibility-title">Movie compatibility</strong>

@@ -136,7 +136,6 @@ def test_websocket_join_chat_and_peer_signaling(signaling_server):
             "room":room["room_id"],
             "name":"Guest",
             "password":"party",
-            "invite_token":room["invite_token"],
         }))
         guest_joined = receive_json(guest)
         assert guest_joined["type"] == "joined"

@@ -22,7 +22,12 @@ def test_host_requires_creation_token_and_is_not_replaced_by_guest():
     assert store.join(
         room_id, "Intruder", "secret", object(), invite_token=invite_token, host_token="wrong",
     )[1]
-    assert store.join(room_id, "Intruder", "secret", object())[1] == "Invalid invitation link"
+    code_join, code_join_error = store.join(room_id, "Code", "secret", object())
+    assert not code_join_error
+    assert code_join["id"]
+    assert store.join(
+        room_id, "Intruder", "secret", object(), invite_token="invalid-token",
+    )[1] == "Invalid invitation link"
 
 
 def test_room_password_and_capacity():

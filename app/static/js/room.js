@@ -4,6 +4,7 @@ import { WebRtcMesh } from "./webrtc/mesh.js";
 const shell = document.querySelector(".room-shell");
 const roomId = shell.dataset.room;
 const iceConfig = JSON.parse(shell.dataset.ice);
+const stage = document.querySelector("#stage");
 const roomVideo = document.querySelector("#movie-video");
 const movieSource = document.querySelector("#movie-source");
 const remoteAudio = document.querySelector("#remote-audio");
@@ -17,6 +18,10 @@ const stageStatus = document.querySelector("#stage-status");
 const stageDetail = document.querySelector("#stage-detail");
 const hostFileLabel = document.querySelector("#host-file-label");
 const controls = document.querySelector("#movie-controls");
+const cameraOverlay = document.querySelector("#camera-overlay");
+const cameraPreview = document.querySelector("#local-camera-preview");
+const cameraShowButton = document.querySelector("#camera-show-button");
+const chatNotification = document.querySelector("#chat-notification");
 const micButton = document.querySelector("#mic-button");
 const cameraButton = document.querySelector("#camera-button");
 const chatPanel = document.querySelector("#chat-panel");
@@ -53,6 +58,10 @@ let reconnectDelay = 1000;
 let manuallyClosed = false;
 let playbackState = {position:0, duration:0, state:"pause", seq:0};
 let playbackQueue = Promise.resolve();
+let controlsVisible = true;
+let controlsTimer = null;
+let chatCloseTimer = null;
+let chatNotificationTimer = null;
 const participantNames = new Map();
 const remoteAudioRouting = new Map();
 const remoteAudioByPeer = new Map();
@@ -63,6 +72,47 @@ function showToast(message) {
   toast.classList.add("show");
   clearTimeout(showToast.timer);
   showToast.timer = setTimeout(()=>toast.classList.remove("show"), 4000);
+}
+
+function setMovieControlsVisible(visible) {
+  clearTimeout(controlsTimer);
+  controlsVisible = Boolean(visible && presenterId);
+  controls.hidden = !controlsVisible;
+  if (controlsVisible) {
+    controlsTimer = setTimeout(()=>setMovieControlsVisible(false), 4500);
+  }
+}
+
+function openChat() {
+  chatPanel.hidden = false;
+  chatNotification.hidden = true;
+  clearTimeout(chatNotificationTimer);
+  resetChatInactivityTimer();
+}
+
+function closeChat() {
+  chatPanel.hidden = true;
+  clearTimeout(chatCloseTimer);
+}
+
+function resetChatInactivityTimer() {
+  clearTimeout(chatCloseTimer);
+  if (!chatPanel.hidden) {
+    chatCloseTimer = setTimeout(closeChat, 45000);
+  }
+}
+
+function showChatNotification(message) {
+  chatNotification.textContent = `${message.name || "Guest"}: ${message.text}`;
+  chatNotification.hidden = false;
+  resetChatNotificationTimer();
+}
+
+function resetChatNotificationTimer() {
+  clearTimeout(chatNotificationTimer);
+  if (!chatNotification.hidden) {
+    chatNotificationTimer = setTimeout(()=>chatNotification.hidden=true, 6000);
+  }
 }
 
 function removeRemoteAudio(peerId) {
@@ -159,7 +209,7 @@ function addTile(id, label, stream) {
 
 function updatePresenterStatus() {
   const hasPresenter = Boolean(presenterId);
-  controls.hidden = !hasPresenter;
+  setMovieControlsVisible(hasPresenter);
   if (!hasPresenter) {
     stageEmpty.hidden = false;
     stageStatus.textContent = "Choose a movie to share";
@@ -222,6 +272,10 @@ async function toggleCamera() {
       audio:false,
     });
     mesh?.addLocalTracks(cameraStream, "camera");
+    cameraPreview.srcObject = cameraStream;
+    cameraOverlay.hidden = false;
+    cameraShowButton.hidden = true;
+    await cameraPreview.play().catch(()=>{});
     addTile(participantId, name, cameraStream);
     cameraButton.classList.add("active");
     cameraButton.setAttribute("aria-label", "Turn camera off");
@@ -400,6 +454,11 @@ function appendChat(message) {
   item.append(sender, text);
   chatMessages.append(item);
   chatMessages.scrollTop = chatMessages.scrollHeight;
+  if (chatPanel.hidden) {
+    showChatNotification(message);
+  } else {
+    resetChatInactivityTimer();
+  }
 }
 
 function formatTime(seconds) {
@@ -563,14 +622,36 @@ micButton.addEventListener("click", async ()=>{
   micButton.setAttribute("aria-label", enabled ? "Mute microphone" : "Unmute microphone");
 });
 cameraButton.addEventListener("click", toggleCamera);
-document.querySelector("#chat-button").addEventListener("click", ()=>chatPanel.hidden=false);
-document.querySelector("#chat-close").addEventListener("click", ()=>chatPanel.hidden=true);
+document.querySelector("#chat-button").addEventListener("click", openChat);
+document.querySelector("#chat-close").addEventListener("click", closeChat);
 document.querySelector("#chat-form").addEventListener("submit", event=>{
   event.preventDefault();
   const input = document.querySelector("#chat-input");
   const text = input.value.trim();
   if (text) send({type:"chat", text});
   input.value = "";
+  resetChatInactivityTimer();
+});
+chatPanel.addEventListener("pointerdown", resetChatInactivityTimer);
+chatPanel.addEventListener("pointermove", resetChatInactivityTimer);
+chatPanel.addEventListener("keydown", resetChatInactivityTimer);
+chatPanel.addEventListener("input", resetChatInactivityTimer);
+chatNotification.addEventListener("click", openChat);
+chatNotification.addEventListener("pointermove", resetChatNotificationTimer);
+controls.addEventListener("pointermove", ()=>setMovieControlsVisible(true));
+stage.addEventListener("click", event=>{
+  if (event.target.closest(".movie-controls, .call-bar, .chat-panel, .camera-overlay, .camera-show-button, .chat-notification")) {
+    return;
+  }
+  if (presenterId) setMovieControlsVisible(!controlsVisible);
+});
+document.querySelector("#camera-hide-button").addEventListener("click", ()=>{
+  cameraOverlay.hidden = true;
+  cameraShowButton.hidden = !cameraStream;
+});
+cameraShowButton.addEventListener("click", ()=>{
+  cameraOverlay.hidden = false;
+  cameraShowButton.hidden = true;
 });
 document.querySelector("#audio-button").addEventListener("click", async ()=>{
   try {
@@ -598,23 +679,31 @@ document.querySelector("#fit-button").addEventListener("click", ()=>{
 });
 document.querySelector("#fullscreen-button").addEventListener("click", async ()=>{
   try {
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else await shell.requestFullscreen();
+    if (document.fullscreenElement === stage) await document.exitFullscreen();
+    else await stage.requestFullscreen();
   } catch (error) {
     showToast(`Fullscreen is unavailable: ${error.message}`);
   }
+});
+document.addEventListener("fullscreenchange", ()=>{
+  const fullscreen = document.fullscreenElement === stage;
+  document.querySelector("#fullscreen-button").setAttribute(
+    "aria-label",
+    fullscreen ? "Exit fullscreen" : "Enter fullscreen",
+  );
 });
 
 const chatDragHandle = document.querySelector("#chat-drag-handle");
 chatDragHandle.addEventListener("pointerdown", event=>{
   if (event.target.closest("button")) return;
   const bounds = chatPanel.getBoundingClientRect();
+  const stageBounds = stage.getBoundingClientRect();
   const offsetX = event.clientX - bounds.left;
   const offsetY = event.clientY - bounds.top;
   chatDragHandle.setPointerCapture(event.pointerId);
   const move = moveEvent=>{
-    const left = Math.max(0, Math.min(window.innerWidth - chatPanel.offsetWidth, moveEvent.clientX - offsetX));
-    const top = Math.max(0, Math.min(window.innerHeight - chatPanel.offsetHeight, moveEvent.clientY - offsetY));
+    const left = Math.max(0, Math.min(stage.clientWidth - chatPanel.offsetWidth, moveEvent.clientX - stageBounds.left - offsetX));
+    const top = Math.max(0, Math.min(stage.clientHeight - chatPanel.offsetHeight, moveEvent.clientY - stageBounds.top - offsetY));
     chatPanel.style.left = `${left}px`;
     chatPanel.style.top = `${top}px`;
     chatPanel.style.right = "auto";
@@ -628,6 +717,31 @@ chatDragHandle.addEventListener("pointerdown", event=>{
   chatDragHandle.addEventListener("pointermove", move);
   chatDragHandle.addEventListener("pointerup", finish);
   chatDragHandle.addEventListener("pointercancel", finish);
+});
+
+const cameraDragHandle = document.querySelector("#camera-drag-handle");
+cameraDragHandle.addEventListener("pointerdown", event=>{
+  if (event.target.closest("button")) return;
+  const bounds = cameraOverlay.getBoundingClientRect();
+  const stageBounds = stage.getBoundingClientRect();
+  const offsetX = event.clientX - bounds.left;
+  const offsetY = event.clientY - bounds.top;
+  cameraDragHandle.setPointerCapture(event.pointerId);
+  const move = moveEvent=>{
+    const left = Math.max(0, Math.min(stage.clientWidth - cameraOverlay.offsetWidth, moveEvent.clientX - stageBounds.left - offsetX));
+    const top = Math.max(0, Math.min(stage.clientHeight - cameraOverlay.offsetHeight, moveEvent.clientY - stageBounds.top - offsetY));
+    cameraOverlay.style.left = `${left}px`;
+    cameraOverlay.style.top = `${top}px`;
+    cameraOverlay.style.right = "auto";
+  };
+  const finish = ()=>{
+    cameraDragHandle.removeEventListener("pointermove", move);
+    cameraDragHandle.removeEventListener("pointerup", finish);
+    cameraDragHandle.removeEventListener("pointercancel", finish);
+  };
+  cameraDragHandle.addEventListener("pointermove", move);
+  cameraDragHandle.addEventListener("pointerup", finish);
+  cameraDragHandle.addEventListener("pointercancel", finish);
 });
 
 window.addEventListener("remote-track", event=>{
@@ -671,6 +785,9 @@ document.addEventListener("visibilitychange", ()=>{
 window.addEventListener("pagehide", ()=>{
   manuallyClosed = true;
   clearInterval(heartbeatTimer);
+  clearTimeout(controlsTimer);
+  clearTimeout(chatCloseTimer);
+  clearTimeout(chatNotificationTimer);
   mesh?.closeAll();
   micStream?.getTracks().forEach(track=>track.stop());
   cameraStream?.getTracks().forEach(track=>track.stop());
