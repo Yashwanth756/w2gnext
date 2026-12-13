@@ -4,7 +4,7 @@ This is a single Flask monolith. Flask/Jinja serve HTML, CSS, JavaScript, health
 
 ## Media topology
 
-The host's browser opens a local object URL for the selected file and uses native capture when available:
+The host's browser opens a local object URL for the selected file. It captures decoded video with native media capture and routes movie audio through a Web Audio `MediaStreamDestination` (with native captured audio as fallback):
 
 - Host movie video track and movie audio track
 - Host microphone track

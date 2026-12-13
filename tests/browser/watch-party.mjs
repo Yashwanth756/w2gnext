@@ -165,13 +165,36 @@ try {
     {timeout:20000},
   );
   await guest.waitForFunction(
-    ()=>document.querySelector("#remote-audio").srcObject?.getAudioTracks().length >= 2,
+    ()=>document.querySelector("#remote-audio").srcObject?.getAudioTracks().length >= 1,
     null,
     {timeout:20000},
   );
+  await guest.waitForFunction(
+    ()=>document.querySelector("#movie-audio").srcObject?.getAudioTracks().length >= 1,
+    null,
+    {timeout:20000},
+  );
+  await host.locator("#audio-button").click();
+  const movieAudioRms = await guest.evaluate(async ()=>{
+    const track = document.querySelector("#movie-audio").srcObject.getAudioTracks()[0];
+    const audioContext = new AudioContext();
+    await audioContext.resume();
+    const source = audioContext.createMediaStreamSource(new MediaStream([track]));
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = 2048;
+    source.connect(analyser);
+    await new Promise(resolve=>setTimeout(resolve,250));
+    const samples = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(samples);
+    const rms = Math.sqrt(samples.reduce((sum,sample)=>sum+sample*sample,0)/samples.length);
+    source.disconnect();
+    await audioContext.close();
+    return rms;
+  });
+  assert.ok(movieAudioRms > 0.01, `movie audio should contain a signal, got RMS ${movieAudioRms}`);
 
   assert.deepEqual(errors, [], "browser pages should not throw JavaScript errors");
-  console.log("Browser E2E passed: authenticated host, microphone and movie audio tracks, camera, chat, and local movie video.");
+  console.log(`Browser E2E passed: mic/camera/chat/movie A/V; captured movie audio RMS ${movieAudioRms.toFixed(3)}.`);
   await hostContext.close();
   await guestContext.close();
 } finally {

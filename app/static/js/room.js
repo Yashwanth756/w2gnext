@@ -6,7 +6,9 @@ const roomId = shell.dataset.room;
 const iceConfig = JSON.parse(shell.dataset.ice);
 const roomVideo = document.querySelector("#movie-video");
 const remoteAudio = document.querySelector("#remote-audio");
+const remoteMovieAudio = document.querySelector("#movie-audio");
 const remoteAudioStream = new MediaStream();
+const remoteMovieAudioStream = new MediaStream();
 const movie = new MovieManager(roomVideo);
 const participantTiles = document.querySelector("#participant-tiles");
 const stageEmpty = document.querySelector("#stage-empty");
@@ -27,6 +29,7 @@ sessionStorage.setItem("watch-name", name);
 roomVideo.muted = true;
 roomVideo.playsInline = true;
 remoteAudio.srcObject = remoteAudioStream;
+remoteMovieAudio.srcObject = remoteMovieAudioStream;
 
 let socket;
 let participantId = null;
@@ -40,7 +43,7 @@ let seq = 0;
 let reconnectDelay = 1000;
 let manuallyClosed = false;
 const participantNames = new Map();
-const remoteAudioTracks = new Set();
+const remoteAudioRouting = new Map();
 const remoteAudioByPeer = new Map();
 const heartbeatTimer = setInterval(() => send({type:"heartbeat", timestamp:Date.now()}), 15000);
 
@@ -52,15 +55,33 @@ function showToast(message) {
 }
 
 function removeRemoteAudio(peerId) {
-  for (const track of [...(remoteAudioByPeer.get(peerId) || [])]) removeRemoteTrack(peerId, track);
+  for (const trackId of [...(remoteAudioByPeer.get(peerId) || [])]) removeRemoteTrack(trackId);
 }
 
-function removeRemoteTrack(peerId, track) {
-  remoteAudioStream.removeTrack(track);
-  remoteAudioTracks.delete(track.id);
-  const tracks = remoteAudioByPeer.get(peerId);
-  tracks?.delete(track);
-  if (!tracks?.size) remoteAudioByPeer.delete(peerId);
+function removeRemoteTrack(trackId) {
+  const routing = remoteAudioRouting.get(trackId);
+  if (!routing) return;
+  routing.stream.removeTrack(routing.track);
+  remoteAudioRouting.delete(trackId);
+  const tracks = remoteAudioByPeer.get(routing.peerId);
+  tracks?.delete(trackId);
+  if (!tracks?.size) remoteAudioByPeer.delete(routing.peerId);
+}
+
+function routeRemoteAudio(peerId, track, role) {
+  const stream = role === "movie" ? remoteMovieAudioStream : remoteAudioStream;
+  const player = role === "movie" ? remoteMovieAudio : remoteAudio;
+  const previous = remoteAudioRouting.get(track.id);
+  if (previous?.stream !== stream) {
+    previous?.stream.removeTrack(track);
+    if (!stream.getTracks().some(item=>item.id === track.id)) stream.addTrack(track);
+    remoteAudioRouting.set(track.id, {peerId, track, stream});
+  }
+  const tracks = remoteAudioByPeer.get(peerId) || new Set();
+  tracks.add(track.id);
+  remoteAudioByPeer.set(peerId, tracks);
+  if (!previous) track.addEventListener("ended", ()=>removeRemoteTrack(track.id), {once:true});
+  player.play().catch(()=>{});
 }
 
 function send(payload) {
@@ -298,6 +319,7 @@ async function broadcastMovie(file) {
   if (!isHost) return;
   stageStatus.textContent = "Preparing local playback...";
   try {
+    const audioCaptureReady = await movie.prepareAudioCapture();
     const {info, advice} = await movie.load(file);
     const compatibility = document.querySelector("#compatibility");
     compatibility.hidden = false;
@@ -321,9 +343,13 @@ async function broadcastMovie(file) {
       media_id:crypto.randomUUID(),
     });
     send({type:"playback", state:"play", position:0, wall_time:Date.now()/1000});
-    showToast(movieStream.getAudioTracks().length
-      ? "Movie video and audio are ready to share"
-      : "Movie video is ready; this file has no capturable audio track");
+    if (!movieStream.getAudioTracks().length) {
+      showToast("Movie video is ready, but this browser did not provide a movie audio track");
+    } else if (!audioCaptureReady) {
+      showToast("Movie audio track is ready. Tap Enable Audio if guests cannot hear it.");
+    } else {
+      showToast("Movie video and audio are ready to share");
+    }
   } catch (error) {
     stageStatus.textContent = "Movie could not be shared";
     showToast(`Could not play this file: ${error.message}`);
@@ -384,9 +410,10 @@ document.querySelector("#chat-form").addEventListener("submit", event=>{
 });
 document.querySelector("#audio-button").addEventListener("click", async ()=>{
   try {
-    await remoteAudio.play();
+    await movie.enableAudio();
+    await Promise.all([remoteAudio.play(), remoteMovieAudio.play()]);
     if (!isHost) await roomVideo.play().catch(()=>{});
-    showToast("Remote call audio enabled");
+    showToast("Call and movie audio enabled");
   } catch (error) {
     showToast(`Audio could not be enabled: ${error.message}`);
   }
@@ -401,16 +428,8 @@ document.querySelector("#invite-button").addEventListener("click", async ()=>{
 });
 
 window.addEventListener("remote-track", event=>{
-  const {peerId, track, stream, role} = event.detail;
-  if (track.kind === "audio" && !remoteAudioTracks.has(track.id)) {
-    remoteAudioTracks.add(track.id);
-    remoteAudioStream.addTrack(track);
-    const tracks = remoteAudioByPeer.get(peerId) || new Set();
-    tracks.add(track);
-    remoteAudioByPeer.set(peerId, tracks);
-    track.addEventListener("ended", ()=>removeRemoteTrack(peerId, track), {once:true});
-    remoteAudio.play().catch(()=>{});
-  }
+  const {peerId, track, role} = event.detail;
+  if (track.kind === "audio") routeRemoteAudio(peerId, track, role);
   if (track.kind !== "video") return;
   const label = participantNames.get(peerId) || `Participant ${peerId.slice(0,5)}`;
   if (peerId === hostId && role === "movie") {
