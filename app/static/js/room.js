@@ -631,8 +631,9 @@ function renderPlayback(playback) {
   const playing = playback.state === "play";
   playButton.setAttribute("aria-label", playing ? "Pause" : "Play");
   playButton.title = playing ? "Pause" : "Play";
-  playButton.querySelector(".play-icon").hidden = playing;
-  playButton.querySelector(".pause-icon").hidden = !playing;
+  playButton.querySelector(".play-icon").toggleAttribute("hidden", playing);
+  playButton.querySelector(".pause-icon").toggleAttribute("hidden", !playing);
+  playButton.setAttribute("aria-pressed", String(playing));
 }
 
 function currentDuration() {
@@ -651,6 +652,10 @@ function requestPlayback(state, position=currentPosition()) {
     return;
   }
   const duration = currentDuration();
+  if (state === "play" || state === "pause") {
+    playbackState = {...playbackState, state};
+    renderPlayback(playbackState);
+  }
   send({type:"playback", state, position, duration});
 }
 
@@ -726,7 +731,10 @@ document.querySelector("#host-file").addEventListener("change", event=>{
 });
 
 document.querySelector("#play-button").addEventListener("click", ()=>{
-  requestPlayback(playbackState.state === "play" ? "pause" : "play");
+  const isPlaying = isPresenter && movieStream
+    ? !movie.video.paused
+    : playbackState.state === "play";
+  requestPlayback(isPlaying ? "pause" : "play");
 });
 document.querySelector("#back-button").addEventListener("click", ()=>{
   requestPlayback("seek", Math.max(0, currentPosition() - 10));
@@ -851,6 +859,8 @@ document.addEventListener("fullscreenchange", ()=>{
     fullscreen ? "Exit fullscreen" : "Enter fullscreen",
   );
   document.querySelector("#fullscreen-button").title = fullscreen ? "Exit fullscreen" : "Enter fullscreen";
+  document.querySelector("#fullscreen-button .maximize-icon").toggleAttribute("hidden", fullscreen);
+  document.querySelector("#fullscreen-button .minimize-icon").toggleAttribute("hidden", !fullscreen);
 });
 
 const chatDragHandle = document.querySelector("#chat-drag-handle");

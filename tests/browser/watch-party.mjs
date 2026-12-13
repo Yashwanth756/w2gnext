@@ -292,19 +292,26 @@ try {
 
   await showControls(guest);
   await guest.waitForFunction(()=>!document.querySelector("#play-button").disabled);
-  await guest.locator("#play-button").click();
+  const playButton = guest.locator("#play-button");
+  if (await playButton.getAttribute("aria-label") === "Pause") {
+    await playButton.click();
+    await host.waitForFunction(()=>document.querySelector("#movie-source").paused, null, {timeout:5000});
+    await guest.waitForFunction(()=>document.querySelector("#play-button").getAttribute("aria-label") === "Play");
+  }
+  assert.equal(await playButton.getAttribute("aria-label"), "Play");
+  await playButton.click();
+  await host.waitForFunction(()=>!document.querySelector("#movie-source").paused, null, {timeout:5000});
+  await guest.waitForFunction(()=>document.querySelector("#play-button").getAttribute("aria-label") === "Pause");
+  await playButton.click();
   await host.waitForFunction(()=>document.querySelector("#movie-source").paused, null, {timeout:5000});
-  await guest.waitForFunction(
-    ()=>document.querySelector("#play-button").getAttribute("aria-label") === "Play",
-    null,
-    {timeout:5000},
-  );
+  await guest.waitForFunction(()=>document.querySelector("#play-button").getAttribute("aria-label") === "Play");
   await guest.locator("#forward-button").click();
   await host.waitForFunction(()=>document.querySelector("#movie-source").currentTime > 8, null, {timeout:5000});
   await guest.locator("#back-button").click();
   await host.waitForFunction(()=>document.querySelector("#movie-source").currentTime < 3, null, {timeout:5000});
-  await guest.locator("#play-button").click();
+  await playButton.click();
   await host.waitForFunction(()=>!document.querySelector("#movie-source").paused, null, {timeout:5000});
+  await guest.waitForFunction(()=>document.querySelector("#play-button").getAttribute("aria-label") === "Pause");
   await guest.locator("#quality-select").selectOption("720p");
 
   await host.locator("#participants-button").click();
@@ -323,6 +330,25 @@ try {
   await showControls(host);
   await host.locator("#fullscreen-button").click();
   await host.waitForFunction(()=>document.fullscreenElement?.id === "stage", null, {timeout:5000});
+  await host.locator("#fullscreen-button .minimize-icon").waitFor({state:"visible"});
+  assert.equal(await host.locator("#fullscreen-button .minimize-icon").isVisible(), true);
+  assert.notEqual(
+    await host.locator("#fit-button svg path").getAttribute("d"),
+    await host.locator("#fullscreen-button .maximize-icon path").getAttribute("d"),
+  );
+  const stageBounds = await host.locator("#stage").boundingBox();
+  const callToolsBounds = await host.locator(".control-tools-row").boundingBox();
+  const transportBounds = await host.locator(".transport-row").boundingBox();
+  assert.ok(callToolsBounds.x > stageBounds.x + stageBounds.width * 0.55);
+  assert.ok(transportBounds.y > stageBounds.y + stageBounds.height * 0.75);
+  await host.locator("#movie-video").click({
+    position:{x:stageBounds.width / 2,y:stageBounds.height / 2},
+  });
+  await host.locator("#movie-controls").waitFor({state:"hidden"});
+  await host.locator("#movie-video").click({
+    position:{x:stageBounds.width / 2,y:stageBounds.height / 2},
+  });
+  await host.locator("#movie-controls").waitFor({state:"visible"});
   await host.locator("#fullscreen-button").click();
   await host.waitForFunction(()=>!document.fullscreenElement, null, {timeout:5000});
 
