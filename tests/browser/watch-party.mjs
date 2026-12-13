@@ -270,6 +270,11 @@ try {
     null,
     {timeout:20000},
   );
+  await guest.waitForFunction(
+    ()=>!document.querySelector("#movie-audio").srcObject?.getAudioTracks()[0]?.muted,
+    null,
+    {timeout:10000},
+  );
   await showControls(host);
   await host.locator("#audio-button").click();
   const movieAudioRms = await guest.evaluate(async ()=>{
@@ -288,7 +293,22 @@ try {
     await audioContext.close();
     return rms;
   });
-  assert.ok(movieAudioRms > 0.01, `movie audio should contain a signal, got RMS ${movieAudioRms}`);
+  const movieAudioState = movieAudioRms > 0.01 ? null : await Promise.all([
+    host.evaluate(()=>({
+      paused:document.querySelector("#movie-source").paused,
+      currentTime:document.querySelector("#movie-source").currentTime,
+      readyState:document.querySelector("#movie-source").readyState,
+      networkState:document.querySelector("#movie-source").networkState,
+    })),
+    guest.evaluate(()=>({
+      audio:document.querySelector("#movie-audio").srcObject.getAudioTracks()
+        .map(track=>({readyState:track.readyState,muted:track.muted,enabled:track.enabled})),
+    })),
+  ]);
+  assert.ok(
+    movieAudioRms > 0.01,
+    `movie audio should contain a signal, got RMS ${movieAudioRms}; state ${JSON.stringify(movieAudioState)}`,
+  );
 
   await showControls(guest);
   await guest.waitForFunction(()=>!document.querySelector("#play-button").disabled);
@@ -337,16 +357,26 @@ try {
     await host.locator("#fullscreen-button .maximize-icon path").getAttribute("d"),
   );
   const stageBounds = await host.locator("#stage").boundingBox();
-  const callToolsBounds = await host.locator(".control-tools-row").boundingBox();
-  const transportBounds = await host.locator(".transport-row").boundingBox();
-  assert.ok(callToolsBounds.x > stageBounds.x + stageBounds.width * 0.55);
-  assert.ok(transportBounds.y > stageBounds.y + stageBounds.height * 0.75);
+  const displayToolsBounds = await host.locator(".display-tools").boundingBox();
+  const callToolsBounds = await host.locator(".call-tools").boundingBox();
+  const seekBounds = await host.locator(".seek-row").boundingBox();
+  const playBounds = await host.locator("#play-button").boundingBox();
+  const backBounds = await host.locator("#back-button").boundingBox();
+  const forwardBounds = await host.locator("#forward-button").boundingBox();
+  assert.ok(displayToolsBounds.x < stageBounds.x + stageBounds.width * 0.2);
+  assert.ok(displayToolsBounds.y < stageBounds.y + stageBounds.height * 0.15);
+  assert.ok(callToolsBounds.x > stageBounds.x + stageBounds.width * 0.75);
+  assert.ok(seekBounds.y > stageBounds.y + stageBounds.height * 0.8);
+  assert.ok(Math.abs(playBounds.x + playBounds.width / 2 - (stageBounds.x + stageBounds.width / 2)) < 4);
+  assert.ok(backBounds.x < stageBounds.x + stageBounds.width * 0.25);
+  assert.ok(forwardBounds.x > stageBounds.x + stageBounds.width * 0.65);
+  assert.equal(await host.locator("#back-button").evaluate(element=>getComputedStyle(element).backgroundColor), "rgba(0, 0, 0, 0)");
   await host.locator("#movie-video").click({
-    position:{x:stageBounds.width / 2,y:stageBounds.height / 2},
+    position:{x:stageBounds.width * 0.36,y:stageBounds.height * 0.38},
   });
   await host.locator("#movie-controls").waitFor({state:"hidden"});
   await host.locator("#movie-video").click({
-    position:{x:stageBounds.width / 2,y:stageBounds.height / 2},
+    position:{x:stageBounds.width * 0.36,y:stageBounds.height * 0.38},
   });
   await host.locator("#movie-controls").waitFor({state:"visible"});
   await host.locator("#fullscreen-button").click();

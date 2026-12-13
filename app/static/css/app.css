@@ -44,20 +44,40 @@ input:focus,select:focus { border-color:#a89cff; }
 .stage:fullscreen { width:100vw; height:100dvh; min-height:100dvh; border-radius:0; box-shadow:none; background:#03040a; }
 .stage:fullscreen #movie-video { width:100%; height:100%; }
 .stage:fullscreen .movie-controls { position:absolute; inset:0; display:block; padding:0; border:0; border-radius:0; background:transparent; backdrop-filter:none; pointer-events:none; }
-.stage:fullscreen .control-tools-row { position:absolute; top:50%; right:20px; transform:translateY(-50%); width:190px; display:grid; justify-content:stretch; gap:12px; padding:12px; border:1px solid #ffffff30; border-radius:18px; background:#101324dd; backdrop-filter:blur(16px); pointer-events:auto; }
-.stage:fullscreen .call-tools { display:grid; justify-items:center; gap:8px; }
-.stage:fullscreen .call-bar { flex-direction:column; gap:8px; }
-.stage:fullscreen .call-button { width:44px; height:44px; }
-.stage:fullscreen .camera-picker { display:grid; gap:6px; }
-.stage:fullscreen .camera-picker select { width:100%; min-width:0; }
-.stage:fullscreen .transport-row { position:absolute; left:50%; bottom:20px; transform:translateX(-50%); gap:10px; padding:10px; border:1px solid #ffffff30; border-radius:16px; background:#101324dd; backdrop-filter:blur(16px); pointer-events:auto; }
-.stage:fullscreen .seek-row { position:absolute; left:5%; right:230px; bottom:82px; display:flex; padding:10px 14px; border:1px solid #ffffff30; border-radius:14px; background:#101324dd; backdrop-filter:blur(16px); pointer-events:auto; }
+.stage:fullscreen .control-tools-row { position:absolute; inset:0; display:block; pointer-events:none; }
+.stage:fullscreen .display-tools { position:absolute; top:20px; left:24px; display:flex; align-items:center; gap:8px; pointer-events:none; }
+.stage:fullscreen .call-tools { position:absolute; top:50%; right:20px; transform:translateY(-50%); display:block; pointer-events:none; }
+.stage:fullscreen .call-tools > .controls-caption { display:none; }
+.stage:fullscreen .call-bar { flex-direction:column; gap:12px; pointer-events:none; }
+.stage:fullscreen .call-button { width:48px; height:48px; padding:0; border:0; border-radius:0; background:transparent; color:white; pointer-events:auto; }
+.stage:fullscreen .call-button.active { background:transparent; color:var(--green); }
+.stage:fullscreen .call-button svg { width:30px; height:30px; }
+.stage:fullscreen .display-tools > button { width:44px; height:44px; padding:0; border:0; border-radius:0; background:transparent; color:white; pointer-events:auto; }
+.stage:fullscreen .display-tools > button svg { width:26px; height:26px; }
+.stage:fullscreen .camera-picker { display:block; pointer-events:auto; }
+.stage:fullscreen .camera-picker .controls-caption { display:none; }
+.stage:fullscreen .camera-picker select { width:auto; min-width:140px; min-height:40px; border:0; background:#10132488; }
+.stage:fullscreen .transport-row { display:contents; }
+.stage:fullscreen .transport-row button { position:absolute; top:50%; transform:translateY(-50%); width:56px; height:56px; min-width:56px; padding:0; border:0; border-radius:0; background:transparent; color:white; pointer-events:auto; }
+.stage:fullscreen .transport-row button svg { width:34px; height:34px; }
+.stage:fullscreen .transport-row #back-button { left:24px; }
+.stage:fullscreen .transport-row #play-button { left:50%; transform:translate(-50%,-50%); width:72px; height:72px; min-width:72px; background:transparent; }
+.stage:fullscreen .transport-row #play-button svg { width:42px; height:42px; }
+.stage:fullscreen .transport-row #forward-button { right:92px; }
+.stage:fullscreen .seek-row { position:absolute; left:5%; right:5%; bottom:18px; display:flex; align-items:center; gap:12px; padding:0; border:0; border-radius:0; background:transparent; backdrop-filter:none; pointer-events:auto; }
+.stage:fullscreen .seek-row input { flex:1; min-width:60px; }
+.stage:fullscreen #time-label { min-width:92px; }
+.stage:fullscreen .quality-label { margin-left:8px; }
+.stage:fullscreen #quality-select { min-width:124px; }
 .stage-empty { position:absolute; inset:0; display:grid; align-content:center; justify-items:center; text-align:center; padding:24px; background:radial-gradient(ellipse at center,#25234488,transparent 60%); }
 .stage-empty .brand-mark { margin-bottom:8px; }
 .stage-empty h2 { margin:6px 0; }
 .stage-empty p { color:var(--muted); max-width:340px; margin:4px; }
 .movie-controls { position:absolute; z-index:20; left:12px; right:12px; bottom:12px; display:grid; gap:8px; border-radius:16px; background:#101324d9; padding:9px 12px; backdrop-filter:blur(16px); border:1px solid #ffffff21; }
 .control-tools-row { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.display-tools { display:flex; align-items:center; gap:8px; }
+.display-tools > button { width:36px; height:36px; padding:0; border:0; border-radius:10px; background:#343956; color:white; display:grid; place-items:center; }
+.display-tools > button svg { width:20px; height:20px; }
 .transport-row,.seek-row { display:flex; align-items:center; gap:8px; }
 .call-tools { display:flex; align-items:center; gap:8px; }
 .controls-caption { color:var(--muted); font-size:.68rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; white-space:nowrap; }
@@ -139,15 +159,21 @@ input:focus,select:focus { border-color:#a89cff; }
   .chat-notification { bottom:140px; }
 }
 @media (max-width:700px) {
-  .stage:fullscreen .control-tools-row { right:8px; width:164px; gap:8px; padding:9px 6px; }
-  .stage:fullscreen .call-button { width:34px; height:34px; }
-  .stage:fullscreen .call-bar { gap:4px; }
-  .stage:fullscreen .seek-row { left:8px; right:180px; bottom:72px; flex-wrap:wrap; gap:4px; padding:8px; }
+  .stage:fullscreen .display-tools { top:10px; left:10px; gap:3px; }
+  .stage:fullscreen .display-tools > button { width:38px; height:38px; }
+  .stage:fullscreen .display-tools > button svg { width:23px; height:23px; }
+  .stage:fullscreen .camera-picker select { min-width:0; max-width:34vw; min-height:36px; padding:0 6px; font-size:.72rem; }
+  .stage:fullscreen .call-tools { right:8px; }
+  .stage:fullscreen .call-bar { gap:6px; }
+  .stage:fullscreen .call-button { width:42px; height:42px; }
+  .stage:fullscreen .call-button svg { width:27px; height:27px; }
+  .stage:fullscreen .transport-row #back-button { left:8px; }
+  .stage:fullscreen .transport-row #forward-button { right:68px; }
+  .stage:fullscreen .seek-row { left:10px; right:10px; bottom:12px; flex-wrap:wrap; gap:4px; }
   .stage:fullscreen .seek-row input { flex-basis:100%; order:0; }
+  .stage:fullscreen #time-label { min-width:82px; margin-right:auto; }
   .stage:fullscreen .quality-label { margin-left:auto; }
   .stage:fullscreen #quality-select { min-width:82px; }
-  .stage:fullscreen .transport-row { bottom:8px; gap:5px; padding:6px; }
-  .stage:fullscreen .transport-row button { min-width:38px; height:36px; }
 }
 @media (max-width:390px) {
   .room-header .eyebrow { font-size:.65rem; }
