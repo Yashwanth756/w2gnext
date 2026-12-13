@@ -17,6 +17,7 @@ const stageEmpty = document.querySelector("#stage-empty");
 const stageStatus = document.querySelector("#stage-status");
 const stageDetail = document.querySelector("#stage-detail");
 const hostFileLabel = document.querySelector("#host-file-label");
+const screenShareButton = document.querySelector("#screen-share-button");
 const controls = document.querySelector("#movie-controls");
 const cameraOverlays = document.querySelector("#camera-overlays");
 const cameraSelect = document.querySelector("#camera-select");
@@ -50,6 +51,8 @@ let presenterId = null;
 let micStream = null;
 let cameraStream = null;
 let movieStream = null;
+let screenStream = null;
+let presentationMode = null;
 let mesh = null;
 let seq = 0;
 let lastAppliedControlSeq = 0;
@@ -235,6 +238,105 @@ function removeCameraFeed(id) {
   updateCameraPicker();
 }
 
+function updateScreenShareButton() {
+  const sharing = Boolean(screenStream);
+  screenShareButton.querySelector("span").textContent = sharing ? "Stop screen share" : "Share screen";
+  screenShareButton.setAttribute("aria-label", sharing ? "Stop screen sharing" : "Share screen");
+  screenShareButton.title = sharing ? "Stop screen sharing" : "Share screen";
+  screenShareButton.classList.toggle("sharing", sharing);
+}
+
+function showLocalScreen() {
+  if (!screenStream) return;
+  roomVideo.srcObject = screenStream;
+  roomVideo.muted = true;
+  roomVideo.play().catch(error=>showToast(`Screen preview failed: ${error.message}`));
+  controls.classList.add("screen-sharing");
+  stageEmpty.hidden = true;
+  presentationMode = "screen";
+}
+
+async function stopScreenShare({notify=true, showStatus=true}={}) {
+  const stream = screenStream;
+  if (!stream) return;
+  screenStream = null;
+  presentationMode = null;
+  updateScreenShareButton();
+  if (notify && isPresenter) send({type:"presentation_ended"});
+  await mesh?.removeLocalTracks("screen");
+  stream.getTracks().forEach(track=>track.stop());
+  if (roomVideo.srcObject === stream) roomVideo.srcObject = null;
+  controls.classList.remove("screen-sharing");
+  if (showStatus) {
+    stageEmpty.hidden = false;
+    stageStatus.textContent = "Screen sharing stopped";
+    stageDetail.textContent = "Share a screen or choose a movie to continue.";
+  }
+  updatePresenterStatus();
+}
+
+async function startScreenShare() {
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    showToast("Screen sharing requires a supported browser and a secure connection (HTTPS)");
+    return;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video:{frameRate:{ideal:30,max:60}},
+      audio:true,
+    });
+    const videoTrack = stream.getVideoTracks()[0];
+    if (!videoTrack) throw new Error("The browser did not provide a screen video track.");
+    videoTrack.contentHint = "detail";
+
+    await mesh?.removeLocalTracks("movie");
+    if (movieStream) movie.cleanup();
+    movieStream = null;
+    if (screenStream) await stopScreenShare({notify:false, showStatus:false});
+    screenStream = stream;
+    screenStream.getVideoTracks().forEach(track=>{
+      track.addEventListener("ended", ()=>{
+        if (screenStream === stream) stopScreenShare();
+      }, {once:true});
+    });
+    presentationMode = "screen";
+    presenterId = participantId;
+    isPresenter = true;
+    send({type:"presenter_claim"});
+    showLocalScreen();
+    updateScreenShareButton();
+    setMovieControlsVisible(true);
+    mesh?.addLocalTracks(screenStream, "screen");
+    updatePresenterStatus();
+    showToast(stream.getAudioTracks().length
+      ? "Screen and shared audio are being presented at source resolution"
+      : "Screen is shared. To share system audio, choose a browser tab and enable its audio in the browser picker.");
+  } catch (error) {
+    if (screenStream === stream) {
+      await stopScreenShare({notify:false, showStatus:false});
+    } else {
+      stream?.getTracks().forEach(track=>track.stop());
+    }
+    showToast(`Could not share the screen: ${error.message}`);
+  }
+}
+
+async function handlePresentationEnded(payload) {
+  if (payload.presenter_id !== presenterId) return;
+  if (participantId === presenterId && screenStream) {
+    await stopScreenShare({notify:false, showStatus:false});
+  } else {
+    roomVideo.srcObject = null;
+    presentationMode = null;
+    remoteMovieAudioByPresenter(payload.presenter_id);
+    controls.classList.remove("screen-sharing");
+  }
+  stageEmpty.hidden = false;
+  stageStatus.textContent = "Screen sharing stopped";
+  stageDetail.textContent = "The presenter can share a screen or choose a movie to continue.";
+}
+
 function openChat() {
   chatPanel.hidden = false;
   chatNotification.hidden = true;
@@ -282,8 +384,9 @@ function removeRemoteTrack(trackId) {
 }
 
 function routeRemoteAudio(peerId, track, role) {
-  const stream = role === "movie" ? remoteMovieAudioStream : remoteAudioStream;
-  const player = role === "movie" ? remoteMovieAudio : remoteAudio;
+  const isPresentationAudio = role === "movie" || role === "screen";
+  const stream = isPresentationAudio ? remoteMovieAudioStream : remoteAudioStream;
+  const player = isPresentationAudio ? remoteMovieAudio : remoteAudio;
   const previous = remoteAudioRouting.get(track.id);
   if (previous?.stream !== stream) {
     previous?.stream.removeTrack(track);
@@ -363,15 +466,24 @@ function updatePresenterStatus() {
   setMovieControlsVisible(hasPresenter || controlsVisible);
   if (!hasPresenter) {
     stageEmpty.hidden = false;
-    stageStatus.textContent = "Choose a movie to share";
-    stageDetail.textContent = "Anyone can present a movie from their device. The file is never uploaded.";
+    stageStatus.textContent = "Choose a presentation";
+    stageDetail.textContent = "Share a movie from your device or share a screen.";
+  } else if (presentationMode === "screen" && isPresenter) {
+    stageStatus.textContent = "Your screen is being shared";
+    stageDetail.textContent = "Your selected screen and available system audio are shared live.";
   } else if (isPresenter) {
-    stageStatus.textContent = movieStream ? "Your movie is on stage" : "Choose a local movie";
-    stageDetail.textContent = "Playback controls are synced for everyone in the room.";
+    stageStatus.textContent = movieStream ? "Your movie is on stage" : "Choose a presentation";
+    stageDetail.textContent = movieStream
+      ? "Playback controls are synced for everyone in the room."
+      : "Share a screen or choose a movie to continue.";
   } else {
     stageEmpty.hidden = roomVideo.srcObject != null;
-    stageStatus.textContent = "Connecting to the movie";
-    stageDetail.textContent = "The presenter controls playback for everyone.";
+    stageStatus.textContent = presentationMode === "screen"
+      ? "Connecting to the shared screen"
+      : "Connecting to the movie";
+    stageDetail.textContent = presentationMode === "screen"
+      ? "The presenter is sharing a screen or browser tab."
+      : "The presenter controls playback for everyone.";
   }
 }
 
@@ -442,13 +554,17 @@ async function handleJoined(data) {
   hostId = data.host_id;
   presenterId = data.presenter_id;
   isPresenter = participantId === presenterId;
-  if (movieStream && !presenterId) {
+  if ((movieStream || screenStream) && !presenterId) {
     presenterId = participantId;
     isPresenter = true;
     send({type:"presenter_claim"});
-  } else if (movieStream && !isPresenter) {
+  } else if ((movieStream || screenStream) && !isPresenter) {
     movie.cleanup();
     movieStream = null;
+    screenStream?.getTracks().forEach(track=>track.stop());
+    screenStream = null;
+    presentationMode = null;
+    updateScreenShareButton();
   }
   sessionStorage.setItem(`reconnect-${roomId}`, data.reconnect_token);
   hostFileLabel.hidden = false;
@@ -463,8 +579,15 @@ async function handleJoined(data) {
   if (micStream) mesh.addLocalTracks(micStream, "microphone");
   if (cameraStream) mesh.addLocalTracks(cameraStream, "camera");
   if (movieStream && isPresenter) {
+    presentationMode = "movie";
+    controls.classList.remove("screen-sharing");
     mesh.addLocalTracks(movieStream, "movie");
     showLocalMovie();
+  } else if (screenStream && isPresenter) {
+    presentationMode = "screen";
+    mesh.addLocalTracks(screenStream, "screen");
+    showLocalScreen();
+    updateScreenShareButton();
   }
   for (const message of data.chat || []) appendChat(message);
   document.querySelector("#chat-input").disabled = false;
@@ -489,8 +612,14 @@ async function handlePresenterChanged(payload) {
 
   if (wasPresenter) {
     await mesh?.removeLocalTracks("movie");
+    await mesh?.removeLocalTracks("screen");
     movie.cleanup();
     movieStream = null;
+    screenStream?.getTracks().forEach(track=>track.stop());
+    screenStream = null;
+    presentationMode = null;
+    updateScreenShareButton();
+    controls.classList.remove("screen-sharing");
     roomVideo.srcObject = null;
     roomVideo.muted = true;
     remoteMovieAudioStream.getTracks().forEach(track=>remoteMovieAudioStream.removeTrack(track));
@@ -499,7 +628,8 @@ async function handlePresenterChanged(payload) {
       roomVideo.srcObject = null;
       roomVideo.muted = true;
     } else {
-      showLocalMovie();
+      if (presentationMode === "screen") showLocalScreen();
+      else showLocalMovie();
     }
     remoteMovieAudioByPresenter(oldPresenter);
   }
@@ -565,6 +695,9 @@ async function handleMessage(payload) {
       break;
     case "presenter_changed":
       await handlePresenterChanged(payload);
+      break;
+    case "presentation_ended":
+      await handlePresentationEnded(payload);
       break;
     case "playback_request":
       playbackQueue = playbackQueue
@@ -647,6 +780,10 @@ function currentPosition() {
 }
 
 function requestPlayback(state, position=currentPosition()) {
+  if (presentationMode === "screen") {
+    showToast("Playback controls are unavailable while sharing a live screen");
+    return;
+  }
   if (!presenterId) {
     showToast("Choose a movie presenter first");
     return;
@@ -660,7 +797,8 @@ function requestPlayback(state, position=currentPosition()) {
 }
 
 async function handlePlaybackRequest(request) {
-  if (!isPresenter || !movieStream || request.seq <= lastAppliedControlSeq) return;
+  if (!isPresenter || !movieStream || presentationMode === "screen" ||
+      request.seq <= lastAppliedControlSeq) return;
   try {
     if (request.state === "play") await movie.play();
     if (request.state === "pause") movie.pause();
@@ -688,6 +826,7 @@ async function broadcastMovie(file) {
   }
   stageStatus.textContent = "Preparing local playback...";
   try {
+    if (screenStream) await stopScreenShare();
     await mesh?.removeLocalTracks("movie");
     if (movieStream) movie.cleanup();
     movieStream = null;
@@ -728,6 +867,10 @@ async function broadcastMovie(file) {
 document.querySelector("#host-file").addEventListener("change", event=>{
   const file = event.target.files?.[0];
   if (file) broadcastMovie(file);
+});
+screenShareButton.addEventListener("click", ()=>{
+  if (screenStream) stopScreenShare();
+  else startScreenShare();
 });
 
 document.querySelector("#play-button").addEventListener("click", ()=>{
@@ -894,10 +1037,12 @@ window.addEventListener("remote-track", event=>{
   if (track.kind === "audio") routeRemoteAudio(peerId, track, role);
   if (track.kind !== "video") return;
   const label = participantNames.get(peerId) || `Participant ${peerId.slice(0,5)}`;
-  if (peerId === presenterId && role === "movie") {
+  if (peerId === presenterId && (role === "movie" || role === "screen")) {
     roomVideo.srcObject = new MediaStream([track]);
     roomVideo.muted = true;
     stageEmpty.hidden = true;
+    presentationMode = role;
+    controls.classList.toggle("screen-sharing", role === "screen");
     roomVideo.play().catch(()=>showToast("Tap the audio button to start playback"));
     return;
   }
@@ -935,6 +1080,7 @@ window.addEventListener("pagehide", ()=>{
   mesh?.closeAll();
   micStream?.getTracks().forEach(track=>track.stop());
   cameraStream?.getTracks().forEach(track=>track.stop());
+  screenStream?.getTracks().forEach(track=>track.stop());
   movie.cleanup();
   socket?.close();
 });

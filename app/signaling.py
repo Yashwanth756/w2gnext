@@ -152,6 +152,14 @@ def register_signaling(app, sock):
                             **claim,
                         })
 
+                    elif message_type == "presentation_ended":
+                        if not room_store.is_presenter(room_id, participant_id):
+                            raise SignalError("Only the current presenter may end the presentation")
+                        broadcast(room_id, {
+                            "type": "presentation_ended",
+                            "presenter_id": participant_id,
+                        })
+
                     elif message_type == "playback":
                         state = payload.get("state")
                         if state not in {"play", "pause", "seek"}:
@@ -239,7 +247,7 @@ def register_signaling(app, sock):
                         if message_type == "media_role":
                             if not isinstance(payload.get("stream_id"), str) or len(payload["stream_id"]) > 256:
                                 raise SignalError("Invalid media stream id")
-                            if payload.get("role") not in {"movie", "microphone", "camera"}:
+                            if payload.get("role") not in {"movie", "screen", "microphone", "camera"}:
                                 raise SignalError("Invalid media role")
                         elif message_type == "quality":
                             if payload.get("quality") not in {"auto", "original", "1080p", "720p", "480p"}:

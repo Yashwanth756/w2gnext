@@ -56,7 +56,7 @@ class PeerConnectionMock {
     const sender = {
       track,
       stream,
-      parameters:{encodings:[{}]},
+      parameters:{encodings:[{}],degradationPreference:"maintain-framerate"},
       getParameters() { return structuredClone(this.parameters); },
       async setParameters(parameters) { this.parameters = parameters; },
       async replaceTrack(nextTrack) { this.track = nextTrack; },
@@ -154,10 +154,15 @@ test("mesh negotiates bidirectional media, buffers ICE, and routes track roles",
   ]);
   const mic = new MediaStreamMock([track("host-mic", "audio", "microphone")]);
   const camera = new MediaStreamMock([track("host-camera", "video", "camera")]);
+  const screen = new MediaStreamMock([
+    track("screen-video", "video", "screen"),
+    track("screen-audio", "audio", "screen"),
+  ]);
   const guestMic = new MediaStreamMock([track("guest-mic", "audio", "microphone")]);
   host.addLocalTracks(movie, "movie");
   host.addLocalTracks(mic, "microphone");
   host.addLocalTracks(camera, "camera");
+  host.addLocalTracks(screen, "screen");
   guest.addLocalTracks(guestMic, "microphone");
   await host.setMovieQuality("720p");
 
@@ -165,21 +170,27 @@ test("mesh negotiates bidirectional media, buffers ICE, and routes track roles",
   while (Date.now() < deadline &&
       (hostPeer.signalingState !== "stable" ||
        guestPeer.signalingState !== "stable" ||
-       received.length < 5)) {
+       received.length < 7)) {
     await new Promise(resolve=>setTimeout(resolve, 10));
   }
 
   assert.deepEqual(errors, []);
-  assert.equal(hostPeer.senders.length, 4);
+  assert.equal(hostPeer.senders.length, 6);
   assert.equal(guestPeer.senders.length, 1);
   const movieVideoSender = hostPeer.senders.find(sender=>sender.track.id==="movie-video");
   const movieAudioSender = hostPeer.senders.find(sender=>sender.track.id==="movie-audio");
   assert.equal(movieVideoSender.parameters.encodings[0].scaleResolutionDownBy, 2);
   assert.equal(movieVideoSender.parameters.encodings[0].maxBitrate, 6_000_000);
   assert.equal(movieAudioSender.parameters.encodings[0].maxBitrate, 256_000);
+  const screenVideoSender = hostPeer.senders.find(sender=>sender.track.id==="screen-video");
+  assert.equal(screenVideoSender.parameters.encodings[0].maxBitrate, 20_000_000);
+  assert.equal(screenVideoSender.parameters.encodings[0].scaleResolutionDownBy, 1);
+  assert.equal(screenVideoSender.parameters.degradationPreference, "maintain-resolution");
   assert.ok(guestPeer.remoteCandidates.some(item=>item.candidate==="early-candidate"));
   assert.ok(received.some(item=>item.peerId==="A-host" && item.role==="movie" && item.track.kind==="video"));
   assert.ok(received.some(item=>item.peerId==="A-host" && item.role==="microphone" && item.track.kind==="audio"));
   assert.ok(received.some(item=>item.peerId==="A-host" && item.role==="camera" && item.track.kind==="video"));
+  assert.ok(received.some(item=>item.peerId==="A-host" && item.role==="screen" && item.track.kind==="video"));
+  assert.ok(received.some(item=>item.peerId==="A-host" && item.role==="screen" && item.track.kind==="audio"));
   assert.ok(received.some(item=>item.peerId==="B-guest" && item.role==="microphone" && item.track.kind==="audio"));
 });

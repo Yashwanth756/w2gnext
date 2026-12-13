@@ -154,19 +154,21 @@ export class WebRtcMesh {
   }
 
   configureSender(peerId, sender, track, role) {
-    if (role !== "movie") return;
+    if (role !== "movie" && role !== "screen") return;
     const previous = this.senderUpdates.get(sender) || Promise.resolve();
-    const update = previous.catch(()=>{}).then(()=>this.applySenderParameters(peerId, sender, track));
+    const update = previous.catch(()=>{}).then(()=>this.applySenderParameters(peerId, sender, track, role));
     this.senderUpdates.set(sender, update);
     return update;
   }
 
-  async applySenderParameters(peerId, sender, track) {
+  async applySenderParameters(peerId, sender, track, role) {
     const peer = this.peers.get(peerId);
     if (peer && !await this.waitForNegotiatedSender(peer, sender)) return;
     const parameters = sender.getParameters?.();
     if (!parameters?.encodings?.length) return;
-    const quality = this.movieQualityByPeer.get(peerId) || this.movieQuality;
+    const quality = role === "screen"
+      ? "original"
+      : this.movieQualityByPeer.get(peerId) || this.movieQuality;
     const [maxHeight, maxBitrate] = ({
       auto: [Infinity, 12_000_000],
       original: [Infinity, 16_000_000],
@@ -174,15 +176,21 @@ export class WebRtcMesh {
       "720p": [720, 6_000_000],
       "480p": [480, 3_000_000],
     })[quality];
+    const targetBitrate = role === "screen" && track.kind === "video"
+      ? 20_000_000
+      : maxBitrate;
     const sourceHeight = track.getSettings?.().height || maxHeight;
     const scale = Number.isFinite(maxHeight) ? Math.max(1, sourceHeight / maxHeight) : 1;
     for (let attempt = 0; attempt < 2; attempt++) {
       const currentParameters = attempt === 0 ? parameters : sender.getParameters();
+      if (role === "screen" && "degradationPreference" in currentParameters) {
+        currentParameters.degradationPreference = "maintain-resolution";
+      }
       if (track.kind === "audio") {
         currentParameters.encodings.forEach(encoding=>encoding.maxBitrate=256_000);
       } else {
         currentParameters.encodings.forEach(encoding=>{
-          encoding.maxBitrate = maxBitrate;
+          encoding.maxBitrate = targetBitrate;
           encoding.scaleResolutionDownBy = scale;
         });
       }
@@ -228,7 +236,7 @@ export class WebRtcMesh {
     if (!peer) return;
     const updates = [];
     for (const {track, role} of this.localTracks.values()) {
-      if (role !== "movie") continue;
+      if (role !== "movie" && role !== "screen") continue;
       const sender = peer.getSenders().find(item=>item.track?.id === track.id);
       if (sender) updates.push(this.configureSender(peerId, sender, track, role));
     }

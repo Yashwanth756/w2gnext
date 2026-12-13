@@ -12,7 +12,7 @@ cp .env.example .env
 flask --app wsgi run --debug
 ```
 
-Open `http://localhost:5000`, create a room, then share its code or invitation URL. Participants enter the code and their name to join. Playback commands from any participant are routed to the presenter and synced to the room. For real camera/microphone testing use HTTPS or localhost.
+Open `http://localhost:5000`, create a room, then share its code or invitation URL. Participants enter the code and their name to join. Playback commands from any participant are routed to the presenter and synced to the room. Use **Share a movie** for a local file or **Share screen** to present a screen, window, or browser tab. System/tab audio is included only when the browser's sharing picker offers it and audio sharing is selected. Screen sharing uses full-resolution, detail-oriented WebRTC encoding; connection limits can still affect delivered quality. For camera/microphone and screen sharing, use HTTPS or localhost.
 
 ## Production
 

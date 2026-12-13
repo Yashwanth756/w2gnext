@@ -164,6 +164,16 @@ def test_websocket_join_chat_and_peer_signaling(signaling_server):
         assert received_candidate["type"] == "ice"
         assert received_candidate["from"] == guest_joined["participant_id"]
 
+        host.send(json.dumps({
+            "type":"media_role",
+            "to":guest_joined["participant_id"],
+            "stream_id":"screen-stream",
+            "role":"screen",
+        }))
+        screen_role = receive_json(guest)
+        assert screen_role["type"] == "media_role"
+        assert screen_role["role"] == "screen"
+
         guest.send(json.dumps({"type":"presenter_claim"}))
         claim = receive_json(guest)
         assert claim["type"] == "presenter_changed"
@@ -192,6 +202,10 @@ def test_websocket_join_chat_and_peer_signaling(signaling_server):
         assert playback["state"] == "play"
         assert playback["position"] == 12.5
         assert receive_json(host)["position"] == 12.5
+
+        guest.send(json.dumps({"type":"presentation_ended"}))
+        assert receive_json(guest)["type"] == "presentation_ended"
+        assert receive_json(host)["type"] == "presentation_ended"
 
         host.send(json.dumps({
             "type":"playback",

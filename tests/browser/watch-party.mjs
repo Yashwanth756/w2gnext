@@ -65,6 +65,36 @@ try {
       });
     });
   }
+  await hostContext.addInitScript(()=>{
+    navigator.mediaDevices.getDisplayMedia = async constraints=>{
+      window.__screenShareConstraints = constraints;
+      const canvas = document.createElement("canvas");
+      canvas.width = 1280;
+      canvas.height = 720;
+      const drawing = canvas.getContext("2d");
+      const draw = ()=>{
+        drawing.fillStyle = `hsl(${Date.now()%360} 70% 40%)`;
+        drawing.fillRect(0,0,canvas.width,canvas.height);
+        drawing.fillStyle = "white";
+        drawing.font = "48px sans-serif";
+        drawing.fillText("Screen share test",80,120);
+        if (window.__screenCaptureStream?.getVideoTracks()[0]?.readyState === "live") {
+          requestAnimationFrame(draw);
+        }
+      };
+      const stream = canvas.captureStream(30);
+      const audioContext = new AudioContext();
+      const oscillator = audioContext.createOscillator();
+      const destination = audioContext.createMediaStreamDestination();
+      oscillator.connect(destination);
+      oscillator.start();
+      for (const track of destination.stream.getAudioTracks()) stream.addTrack(track);
+      window.__screenCaptureStream = stream;
+      window.__screenAudioContext = audioContext;
+      draw();
+      return stream;
+    };
+  });
   const host = await hostContext.newPage();
   const guest = await guestContext.newPage();
   for (const page of [host,guest]) {
@@ -422,11 +452,52 @@ try {
     `new presenter movie audio should contain a signal, got RMS ${handoffMovieAudioRms}`,
   );
 
+  await host.locator("#screen-share-button").click();
+  await host.waitForFunction(
+    ()=>window.__screenShareConstraints?.audio === true &&
+      window.__screenShareConstraints.video.frameRate.ideal === 30,
+    null,
+    {timeout:5000},
+  );
+  assert.equal(await host.locator("#screen-share-button span").textContent(), "Stop screen share");
+  await guest.waitForFunction(
+    ()=>document.querySelector("#movie-video").srcObject?.getVideoTracks().length === 1,
+    null,
+    {timeout:20000},
+  );
+  await guest.waitForFunction(
+    ()=>document.querySelector("#movie-audio").srcObject?.getAudioTracks()
+      .some(track=>!track.muted),
+    null,
+    {timeout:20000},
+  );
+  const screenAudioRms = await guest.evaluate(async ()=>{
+    const track = document.querySelector("#movie-audio").srcObject.getAudioTracks()
+      .find(item=>!item.muted);
+    const audioContext = new AudioContext();
+    await audioContext.resume();
+    const source = audioContext.createMediaStreamSource(new MediaStream([track]));
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = 2048;
+    source.connect(analyser);
+    await new Promise(resolve=>setTimeout(resolve,250));
+    const samples = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(samples);
+    const rms = Math.sqrt(samples.reduce((sum,sample)=>sum+sample*sample,0)/samples.length);
+    source.disconnect();
+    await audioContext.close();
+    return rms;
+  });
+  assert.ok(screenAudioRms > 0.01, `screen audio should be sent to guests, got RMS ${screenAudioRms}`);
+  await host.locator("#screen-share-button").click();
+  await guest.waitForFunction(()=>document.querySelector("#movie-video").srcObject === null, null, {timeout:10000});
+  assert.equal(await host.locator("#screen-share-button span").textContent(), "Share screen");
+
   const webrtcErrors = await Promise.all([host,guest].map(page=>page.evaluate(()=>window.__webrtcErrors)));
   assert.deepEqual(webrtcErrors.flat(), [], "WebRTC negotiation and quality updates should succeed");
   assert.deepEqual(errors, [], "browser pages should not throw JavaScript errors");
   console.log(
-    `Browser E2E passed: mic/camera/chat/movie A/V, synced controls, quality, fullscreen and presenter handoff; movie audio RMS ${movieAudioRms.toFixed(3)} / ${handoffMovieAudioRms.toFixed(3)}.`,
+    `Browser E2E passed: mic/camera/chat/movie/screen A/V, synced controls, quality, fullscreen and presenter handoff; audio RMS ${movieAudioRms.toFixed(3)} / ${handoffMovieAudioRms.toFixed(3)} / ${screenAudioRms.toFixed(3)}.`,
   );
   await hostContext.close();
   await guestContext.close();
