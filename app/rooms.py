@@ -25,18 +25,30 @@ class RoomStore:
             while room_id in self.rooms:
                 room_id = random_room_id()
             host_token = random_token()
+            invite_token = random_token()
             self.rooms[room_id] = {
                 "id": room_id,
                 "password": password,
                 "host_token": host_token,
+                "invite_token": invite_token,
                 "host_id": None,
+                "presenter_id": None,
+                "control_seq": 0,
+                "applied_control_seq": 0,
                 "participants": {},
                 "chat": deque(maxlen=self.chat_limit),
-                "playback": {"state": "pause", "position": 0, "wall_time": 0, "seq": 0, "media_id": None},
+                "playback": {
+                    "state": "pause",
+                    "position": 0,
+                    "duration": 0,
+                    "wall_time": 0,
+                    "seq": 0,
+                    "media_id": None,
+                },
                 "created_at": time.time(),
                 "updated_at": time.time(),
             }
-            return room_id, host_token
+            return room_id, host_token, invite_token
 
     def get(self, room_id):
         with self.lock:
@@ -54,11 +66,23 @@ class RoomStore:
                 del self.rooms[rid]
             return len(expired)
 
-    def join(self, room_id, display_name, password, ws, host_token=None, reconnect_token=None):
+    def join(
+        self,
+        room_id,
+        display_name,
+        password,
+        ws,
+        invite_token=None,
+        host_token=None,
+        reconnect_token=None,
+    ):
         with self.lock:
             room = self.rooms.get(room_id)
             if not room:
                 return None, "Room not found"
+            if (not isinstance(invite_token, str) or not invite_token.isascii()
+                    or not hmac.compare_digest(room["invite_token"], invite_token)):
+                return None, "Invalid invitation link"
             if not hmac.compare_digest(room["password"].encode(), password.encode()):
                 return None, "Incorrect room password"
 
@@ -125,6 +149,9 @@ class RoomStore:
                 return False
             participant["connected"] = False
             participant["ws"] = None
+            if room["presenter_id"] == participant_id:
+                room["presenter_id"] = None
+                room["playback"]["state"] = "pause"
             room["updated_at"] = time.time()
             return True
 
@@ -167,6 +194,36 @@ class RoomStore:
             room = self.rooms.get(room_id)
             return bool(room and room["host_id"] == participant_id)
 
+    def is_presenter(self, room_id, participant_id):
+        with self.lock:
+            room = self.rooms.get(room_id)
+            return bool(room and room["presenter_id"] == participant_id)
+
+    def claim_presenter(self, room_id, participant_id):
+        with self.lock:
+            room = self.rooms.get(room_id)
+            participant = room["participants"].get(participant_id) if room else None
+            if not participant or not participant["connected"]:
+                return None, "Participant is not connected"
+            previous_id = room["presenter_id"]
+            room["presenter_id"] = participant_id
+            room["control_seq"] += 1
+            room["applied_control_seq"] = room["control_seq"]
+            room["playback"] = {
+                "state": "pause",
+                "position": 0,
+                "duration": 0,
+                "wall_time": time.time(),
+                "seq": room["control_seq"],
+                "media_id": None,
+            }
+            room["updated_at"] = time.time()
+            return {
+                "previous_id": previous_id,
+                "presenter_id": participant_id,
+                "playback": dict(room["playback"]),
+            }, None
+
     def touch_heartbeat(self, room_id, participant_id):
         with self.lock:
             room = self.rooms.get(room_id)
@@ -176,22 +233,57 @@ class RoomStore:
             participant["heartbeat"] = time.time()
             return True
 
-    def update_playback(self, room_id, participant_id, state, position, wall_time, seq, media_id):
+    def request_playback(self, room_id, participant_id):
         with self.lock:
             room = self.rooms.get(room_id)
-            if not room or room["host_id"] != participant_id:
-                return None, "Only the host may control playback"
-            if seq <= room["playback"]["seq"]:
+            requester = room["participants"].get(participant_id) if room else None
+            presenter = room["participants"].get(room["presenter_id"]) if room and room["presenter_id"] else None
+            if not requester or not requester["connected"]:
+                return None, "Participant is not connected"
+            if not presenter or not presenter["connected"]:
+                return None, "No movie presenter is connected"
+            room["control_seq"] += 1
+            room["updated_at"] = time.time()
+            return {
+                "presenter": {"id": presenter["id"], "ws": presenter["ws"]},
+                "seq": room["control_seq"],
+            }, None
+
+    def apply_playback(self, room_id, participant_id, seq, playing, position, duration, wall_time):
+        with self.lock:
+            room = self.rooms.get(room_id)
+            if not room or room["presenter_id"] != participant_id:
+                return None, "Only the current presenter may update playback"
+            if seq != room["control_seq"]:
                 return None, "Stale playback command"
+            room["applied_control_seq"] = seq
             room["playback"] = {
-                "state": state,
+                **room["playback"],
+                "state": "play" if playing else "pause",
                 "position": position,
+                "duration": duration,
                 "wall_time": wall_time,
                 "seq": seq,
-                "media_id": media_id,
             }
             room["updated_at"] = time.time()
             return dict(room["playback"]), None
+
+    def sync_playback(self, room_id, participant_id, seq, playing, position, duration, wall_time):
+        with self.lock:
+            room = self.rooms.get(room_id)
+            if (not room or room["presenter_id"] != participant_id
+                    or seq != room["control_seq"]
+                    or seq != room["applied_control_seq"]):
+                return None
+            room["playback"] = {
+                **room["playback"],
+                "state": "play" if playing else "pause",
+                "position": position,
+                "duration": duration,
+                "wall_time": wall_time,
+            }
+            room["updated_at"] = time.time()
+            return dict(room["playback"])
 
     def add_chat(self, room_id, participant_id, text):
         with self.lock:
@@ -216,6 +308,7 @@ class RoomStore:
                 return None
             return {
                 "host_id": room["host_id"],
+                "presenter_id": room["presenter_id"],
                 "playback": dict(room["playback"]),
                 "chat": list(room["chat"]),
                 "participants": self.connected_participants(room_id),

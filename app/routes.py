@@ -17,8 +17,12 @@ def register_routes(app):
     def create_room():
         password = request.get_json(silent=True) or {}
         room_password = str(password.get("password", ""))[:128]
-        room_id, host_token = room_store.create(password=room_password)
-        return jsonify(room_id=room_id, host_token=host_token)
+        room_id, host_token, invite_token = room_store.create(password=room_password)
+        return jsonify(
+            room_id=room_id,
+            host_token=host_token,
+            invite_token=invite_token,
+        )
 
     @app.get("/")
     def index():

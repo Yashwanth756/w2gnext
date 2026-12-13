@@ -6,7 +6,7 @@ from collections import deque
 
 def random_room_id():
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    return "".join(secrets.choice(alphabet) for _ in range(8))
+    return "".join(secrets.choice(alphabet) for _ in range(4))
 
 
 def random_token():

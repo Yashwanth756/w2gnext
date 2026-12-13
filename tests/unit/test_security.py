@@ -3,7 +3,7 @@ from app.security import RateLimiter, random_room_id, random_token
 
 def test_random_ids_are_expected_shape():
     room_id = random_room_id()
-    assert len(room_id) == 8
+    assert len(room_id) == 4
     assert set(room_id) <= set("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
     assert len(random_token()) >= 40
 

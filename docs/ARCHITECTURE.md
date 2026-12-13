@@ -4,14 +4,14 @@ This is a single Flask monolith. Flask/Jinja serve HTML, CSS, JavaScript, health
 
 ## Media topology
 
-The host's browser opens a local object URL for the selected file. It captures decoded video with native media capture and routes movie audio through a Web Audio `MediaStreamDestination` (with native captured audio as fallback):
+The current presenter's browser opens a local object URL for the selected file. A participant may take over presentation after confirming; the file remains local. The presenter captures decoded video with native media capture and routes movie audio through a Web Audio `MediaStreamDestination` (with native captured audio as fallback):
 
 - Host movie video track and movie audio track
 - Host microphone track
 - Optional host camera track
 - One peer connection for each participant pair
 
-Guests receive remote tracks in a mesh, not seekable media. Seeking is initiated by the host against its local player; the live captured stream follows the host. There is no movie HTTP endpoint and movie bytes never enter Flask.
+Participants receive remote tracks in a mesh, not seekable media. Playback requests are assigned server-side sequence numbers and sent to the presenter, whose local player applies them; periodic playback state keeps room controls aligned. Video quality presets configure sender bitrate and resolution scaling per peer. There is no movie HTTP endpoint and movie bytes never enter Flask. A four-character room code is not an access credential: joining also requires the unguessable invitation token carried in the URL fragment.
 
 ## Format decision tree
 

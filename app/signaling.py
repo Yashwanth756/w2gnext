@@ -77,13 +77,14 @@ def register_signaling(app, sock):
                             raise SignalError("Already joined")
                         room_id = str(payload.get("room", ""))
                         name = str(payload.get("name", "")).strip()
-                        if not 8 <= len(room_id) <= 8 or not 1 <= len(name) <= 24:
+                        if len(room_id) != 4 or not 1 <= len(name) <= 24:
                             raise SignalError("Invalid room or display name")
                         joined, error = room_store.join(
                             room_id,
                             name,
                             str(payload.get("password", "")),
                             ws,
+                            invite_token=payload.get("invite_token"),
                             host_token=payload.get("host_token"),
                             reconnect_token=payload.get("reconnect_token"),
                         )
@@ -102,6 +103,7 @@ def register_signaling(app, sock):
                             "reconnect_token": joined["reconnect_token"],
                             "host": joined["is_host"],
                             "host_id": snapshot["host_id"],
+                            "presenter_id": snapshot["presenter_id"],
                             "participants": snapshot["participants"],
                             "playback": snapshot["playback"],
                             "chat": snapshot["chat"],
@@ -114,6 +116,7 @@ def register_signaling(app, sock):
                                 "host": joined["is_host"],
                             },
                             "host_id": snapshot["host_id"],
+                            "presenter_id": snapshot["presenter_id"],
                         }, exclude=ws)
                         continue
 
@@ -140,37 +143,93 @@ def register_signaling(app, sock):
                         room_store.touch_heartbeat(room_id, participant_id)
                         send(ws, {"type": "heartbeat", "timestamp": payload.get("timestamp")})
 
+                    elif message_type == "presenter_claim":
+                        claim, error = room_store.claim_presenter(room_id, participant_id)
+                        if error:
+                            raise SignalError(error)
+                        broadcast(room_id, {
+                            "type": "presenter_changed",
+                            **claim,
+                        })
+
                     elif message_type == "playback":
                         state = payload.get("state")
-                        if state not in {"play", "pause", "seek", "change", "stop"}:
+                        if state not in {"play", "pause", "seek"}:
                             raise SignalError("Invalid playback state")
-                        seq = payload.get("seq")
                         position = payload.get("position", 0)
+                        duration = payload.get("duration", 0)
+                        if (not isinstance(position, (int, float)) or isinstance(position, bool)
+                                or not isinstance(duration, (int, float)) or isinstance(duration, bool)
+                                or not math.isfinite(position) or not math.isfinite(duration)
+                                or position < 0 or duration < 0 or position > 31536000
+                                or duration > 31536000 or position > duration + 1):
+                            raise SignalError("Invalid playback timestamp")
+                        request_result, error = room_store.request_playback(room_id, participant_id)
+                        if error:
+                            raise SignalError(error)
+                        send(request_result["presenter"]["ws"], {
+                            "type": "playback_request",
+                            "from": participant_id,
+                            "seq": request_result["seq"],
+                            "state": state,
+                            "position": position,
+                            "duration": duration,
+                        })
+
+                    elif message_type == "playback_applied":
+                        seq = payload.get("control_seq")
+                        position = payload.get("position")
+                        duration = payload.get("duration")
+                        playing = payload.get("playing")
                         wall_time = payload.get("wall_time", 0)
                         if (not isinstance(seq, int) or isinstance(seq, bool) or seq < 1
-                                or not isinstance(position, (int, float))
-                                or not isinstance(wall_time, (int, float))
-                                or not math.isfinite(position) or not math.isfinite(wall_time)
-                                or position < 0 or wall_time < 0):
-                            raise SignalError("Invalid playback timestamp")
-                        playback, error = room_store.update_playback(
-                            room_id,
-                            participant_id,
-                            state,
-                            position,
-                            wall_time,
-                            seq,
-                            str(payload.get("media_id", ""))[:64] or None,
+                                or not isinstance(playing, bool)
+                                or not isinstance(position, (int, float)) or isinstance(position, bool)
+                                or not isinstance(duration, (int, float)) or isinstance(duration, bool)
+                                or not isinstance(wall_time, (int, float)) or isinstance(wall_time, bool)
+                                or not all(math.isfinite(value) for value in (position, duration, wall_time))
+                                or position < 0 or duration < 0 or wall_time < 0
+                                or position > 31536000 or duration > 31536000
+                                or position > duration + 1):
+                            raise SignalError("Invalid playback state")
+                        playback, error = room_store.apply_playback(
+                            room_id, participant_id, seq, playing, position, duration, wall_time,
                         )
                         if error:
                             raise SignalError(error)
                         broadcast(room_id, {
                             "type": "playback",
-                            "sender": participant_id,
+                            "presenter_id": participant_id,
                             **playback,
                         })
 
-                    elif message_type in {"offer", "answer", "ice", "media_role"}:
+                    elif message_type == "playback_sync":
+                        seq = payload.get("control_seq")
+                        position = payload.get("position")
+                        duration = payload.get("duration")
+                        playing = payload.get("playing")
+                        wall_time = payload.get("wall_time", 0)
+                        if (not isinstance(seq, int) or isinstance(seq, bool)
+                                or not isinstance(playing, bool)
+                                or not isinstance(position, (int, float)) or isinstance(position, bool)
+                                or not isinstance(duration, (int, float)) or isinstance(duration, bool)
+                                or not isinstance(wall_time, (int, float)) or isinstance(wall_time, bool)
+                                or not all(math.isfinite(value) for value in (position, duration, wall_time))
+                                or position < 0 or duration < 0 or wall_time < 0
+                                or position > 31536000 or duration > 31536000
+                                or position > duration + 1):
+                            raise SignalError("Invalid playback state")
+                        playback = room_store.sync_playback(
+                            room_id, participant_id, seq, playing, position, duration, wall_time,
+                        )
+                        if playback:
+                            broadcast(room_id, {
+                                "type": "playback",
+                                "presenter_id": participant_id,
+                                **playback,
+                            })
+
+                    elif message_type in {"offer", "answer", "ice", "media_role", "quality"}:
                         target = payload.get("to")
                         if not isinstance(target, str) or len(target) > 128:
                             raise SignalError("Invalid signaling target")
@@ -182,6 +241,9 @@ def register_signaling(app, sock):
                                 raise SignalError("Invalid media stream id")
                             if payload.get("role") not in {"movie", "microphone", "camera"}:
                                 raise SignalError("Invalid media role")
+                        elif message_type == "quality":
+                            if payload.get("quality") not in {"auto", "original", "1080p", "720p", "480p"}:
+                                raise SignalError("Invalid video quality")
                         elif message_type == "ice":
                             candidate = payload.get("candidate")
                             if candidate is not None and not isinstance(candidate, dict):
@@ -200,16 +262,30 @@ def register_signaling(app, sock):
                         if not recipient:
                             raise SignalError("Invalid kick target")
                         send(recipient["ws"], {"type": "kicked"})
+                        was_presenter = room_store.is_presenter(room_id, target)
                         room_store.leave(room_id, target, recipient["ws"])
                         broadcast(room_id, {"type": "participant_left", "participant_id": target})
+                        if was_presenter:
+                            broadcast(room_id, {
+                                "type": "presenter_changed",
+                                "presenter_id": None,
+                                "previous_id": target,
+                            })
                     else:
                         raise SignalError("Unknown message type")
                 except (json.JSONDecodeError, SignalError, TypeError, ValueError) as exc:
                     send(ws, {"type": "error", "code": "invalid_message", "message": str(exc)})
         finally:
+            was_presenter = bool(room_id and participant_id and room_store.is_presenter(room_id, participant_id))
             if room_id and participant_id and room_store.leave(room_id, participant_id, ws):
                 with limit_lock:
                     limiters.pop(participant_id, None)
                 broadcast(room_id, {"type": "participant_left", "participant_id": participant_id})
+                if was_presenter:
+                    broadcast(room_id, {
+                        "type": "presenter_changed",
+                        "presenter_id": None,
+                        "previous_id": participant_id,
+                    })
                 if room_store.is_host(room_id, participant_id):
                     broadcast(room_id, {"type": "host_disconnected"})

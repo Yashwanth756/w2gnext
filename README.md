@@ -1,6 +1,6 @@
 # Watch Together
 
-Private, mobile-first Flask watch parties for 2–4 people. Movie files stay on the host device and are streamed browser-to-browser through WebRTC; Flask only serves the app and relays signaling. There is no database, Redis, file upload endpoint, or persistent chat.
+Private, mobile-first Flask watch parties for 2–4 people. Each room uses a short four-character code plus an unguessable invitation token in the URL fragment. Any participant can take over movie presentation after confirmation; the selected file stays on that participant's device and streams browser-to-browser through WebRTC. Flask only serves the app and relays signaling. There is no database, Redis, file upload endpoint, or persistent chat.
 
 ## Quick start
 
@@ -12,7 +12,7 @@ cp .env.example .env
 flask --app wsgi run --debug
 ```
 
-Open `http://localhost:5000`, create a room, copy the URL, and choose a local movie on the host. For real camera/microphone testing use HTTPS or localhost.
+Open `http://localhost:5000`, create a room, copy the invitation URL, and choose a local movie to present. Playback commands from any participant are routed to the presenter and synced to the room. For real camera/microphone testing use HTTPS or localhost.
 
 ## Production
 
@@ -31,7 +31,7 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-The browser test launches one Gunicorn worker and two Chromium clients with fake microphone/camera devices. It verifies live microphone and movie audio tracks, remote camera and movie video, chat, and host authorization. It does not replace testing on physical phones, public networks, or a forced TURN relay.
+The browser test launches one Gunicorn worker and two Chromium clients with fake microphone/camera devices. It verifies live microphone and movie audio tracks, remote camera and movie video, chat, synchronized playback controls, and movie quality settings. It does not replace testing on physical phones, public networks, or a forced TURN relay.
 
 ## Documentation
 

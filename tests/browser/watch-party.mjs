@@ -48,6 +48,17 @@ try {
   };
   const hostContext = await browser.newContext(contextOptions);
   const guestContext = await browser.newContext(contextOptions);
+  for (const context of [hostContext, guestContext]) {
+    await context.addInitScript(()=>{
+      window.__webrtcErrors = [];
+      window.addEventListener("webrtc-error", event=>{
+        window.__webrtcErrors.push({
+          kind:event.detail.kind || "negotiation",
+          message:event.detail.error?.message || String(event.detail.error),
+        });
+      });
+    });
+  }
   const host = await hostContext.newPage();
   const guest = await guestContext.newPage();
   for (const page of [host,guest]) {
@@ -63,6 +74,7 @@ try {
     });
   }
   guest.on("dialog", dialog=>dialog.accept("Guest"));
+  host.on("dialog", dialog=>dialog.accept());
   await guestContext.addInitScript(()=>sessionStorage.setItem("watch-name","Guest"));
 
   await host.goto(origin);
@@ -143,7 +155,7 @@ try {
       if (recorder.state === "recording") requestAnimationFrame(draw);
     };
     draw();
-    await new Promise(resolve=>setTimeout(resolve,1200));
+    await new Promise(resolve=>setTimeout(resolve,15000));
     const stopped = new Promise(resolve=>recorder.addEventListener("stop",resolve,{once:true}));
     recorder.stop();
     await stopped;
@@ -193,8 +205,85 @@ try {
   });
   assert.ok(movieAudioRms > 0.01, `movie audio should contain a signal, got RMS ${movieAudioRms}`);
 
+  await guest.waitForFunction(()=>!document.querySelector("#play-button").disabled);
+  await guest.locator("#play-button").click();
+  await host.waitForFunction(()=>document.querySelector("#movie-source").paused, null, {timeout:5000});
+  await guest.waitForFunction(
+    ()=>document.querySelector("#play-button").textContent === "▶",
+    null,
+    {timeout:5000},
+  );
+  await guest.locator("#forward-button").click();
+  await host.waitForFunction(()=>document.querySelector("#movie-source").currentTime > 8, null, {timeout:5000});
+  await guest.locator("#back-button").click();
+  await host.waitForFunction(()=>document.querySelector("#movie-source").currentTime < 3, null, {timeout:5000});
+  await guest.locator("#play-button").click();
+  await host.waitForFunction(()=>!document.querySelector("#movie-source").paused, null, {timeout:5000});
+  await guest.locator("#quality-select").selectOption("720p");
+
+  await host.locator("#participants-button").click();
+  assert.equal(await host.locator(".room-shell").evaluate(element=>element.classList.contains("hide-participants")), true);
+  await host.locator("#participants-button").click();
+  await host.locator("#chat-button").click();
+  assert.equal(await host.locator("#chat-panel").evaluate(element=>getComputedStyle(element).resize), "both");
+  const dragHandle = await host.locator("#chat-drag-handle").boundingBox();
+  await host.mouse.move(dragHandle.x + 90, dragHandle.y + 20);
+  await host.mouse.down();
+  await host.mouse.move(dragHandle.x + 130, dragHandle.y + 55);
+  await host.mouse.up();
+  assert.notEqual(await host.locator("#chat-panel").evaluate(element=>element.style.left), "");
+  await host.locator("#chat-close").click();
+  await host.locator("#fullscreen-button").click();
+  await host.waitForFunction(()=>Boolean(document.fullscreenElement), null, {timeout:5000});
+  await host.locator("#fullscreen-button").click();
+  await host.waitForFunction(()=>!document.fullscreenElement, null, {timeout:5000});
+
+  const previousMovieTrack = await guest.evaluate(
+    ()=>document.querySelector("#movie-video").srcObject.getVideoTracks()[0].id,
+  );
+  await guest.locator("#host-file").setInputFiles({
+    name:"guest-presentation.webm",
+    mimeType:"video/webm",
+    buffer:Buffer.from(bytes),
+  });
+  await host.waitForFunction(
+    previousTrackId=>document.querySelector("#movie-video").srcObject
+      ?.getVideoTracks().some(track=>track.id!==previousTrackId),
+    previousMovieTrack,
+    {timeout:20000},
+  );
+  await host.waitForFunction(
+    ()=>document.querySelector("#movie-audio").srcObject?.getAudioTracks().length >= 1,
+    null,
+    {timeout:10000},
+  );
+  const handoffMovieAudioRms = await host.evaluate(async ()=>{
+    const track = document.querySelector("#movie-audio").srcObject.getAudioTracks()[0];
+    const audioContext = new AudioContext();
+    await audioContext.resume();
+    const source = audioContext.createMediaStreamSource(new MediaStream([track]));
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = 2048;
+    source.connect(analyser);
+    await new Promise(resolve=>setTimeout(resolve,250));
+    const samples = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(samples);
+    const rms = Math.sqrt(samples.reduce((sum,sample)=>sum+sample*sample,0)/samples.length);
+    source.disconnect();
+    await audioContext.close();
+    return rms;
+  });
+  assert.ok(
+    handoffMovieAudioRms > 0.01,
+    `new presenter movie audio should contain a signal, got RMS ${handoffMovieAudioRms}`,
+  );
+
+  const webrtcErrors = await Promise.all([host,guest].map(page=>page.evaluate(()=>window.__webrtcErrors)));
+  assert.deepEqual(webrtcErrors.flat(), [], "WebRTC negotiation and quality updates should succeed");
   assert.deepEqual(errors, [], "browser pages should not throw JavaScript errors");
-  console.log(`Browser E2E passed: mic/camera/chat/movie A/V; captured movie audio RMS ${movieAudioRms.toFixed(3)}.`);
+  console.log(
+    `Browser E2E passed: mic/camera/chat/movie A/V, synced controls, quality, fullscreen and presenter handoff; movie audio RMS ${movieAudioRms.toFixed(3)} / ${handoffMovieAudioRms.toFixed(3)}.`,
+  );
   await hostContext.close();
   await guestContext.close();
 } finally {

@@ -2,12 +2,20 @@
 {% block title %}Watch Room{% endblock %}
 {% block content %}
 <main class="room-shell" data-room="{{ room_id }}" data-ice="{{ ice_config }}">
+  <video id="movie-source" playsinline></video>
   <header class="room-header">
     <div>
       <p class="eyebrow">ROOM {{ room_id }}</p>
       <h1 id="room-title">Watch party</h1>
     </div>
-    <button id="invite-button" class="icon-button" aria-label="Copy invitation">↗</button>
+    <div class="room-actions">
+      <button id="participants-button" class="icon-button" aria-label="Toggle participant tiles">People</button>
+      <label id="host-file-label" class="share-button">
+        Share a movie
+        <input id="host-file" type="file" accept="video/*,.mkv,.avi,.mov,.wmv,.flv,.ts,.m2ts">
+      </label>
+      <button id="invite-button" class="icon-button" aria-label="Copy invitation">Invite</button>
+    </div>
   </header>
 
   <section class="stage" id="stage">
@@ -15,16 +23,28 @@
     <div id="stage-empty" class="stage-empty">
       <div class="brand-mark">▶</div>
       <h2 id="stage-status">Waiting for the host</h2>
-      <p id="stage-detail">The host selects a local movie. It is never uploaded.</p>
-      <label id="host-file-label" class="primary file-button" hidden>
-        Choose a movie
-        <input id="host-file" type="file" accept="video/*,.mkv,.avi,.mov,.wmv,.flv,.ts,.m2ts">
-      </label>
+      <p id="stage-detail">Anyone can present a movie from their device. It is never uploaded.</p>
     </div>
     <div class="movie-controls" id="movie-controls" hidden>
-      <button id="play-button" aria-label="Play">▶</button>
-      <input id="seek-bar" type="range" min="0" max="100" value="0" aria-label="Movie position">
-      <span id="time-label">0:00 / 0:00</span>
+      <div class="transport-row">
+        <button id="back-button" aria-label="Back 10 seconds">−10</button>
+        <button id="play-button" aria-label="Play">▶</button>
+        <button id="forward-button" aria-label="Forward 10 seconds">+10</button>
+        <button id="fit-button" aria-label="Toggle video fit">Fit</button>
+        <button id="fullscreen-button" aria-label="Enter fullscreen">⛶</button>
+      </div>
+      <div class="seek-row">
+        <input id="seek-bar" type="range" min="0" max="100" value="0" aria-label="Movie position">
+        <span id="time-label">0:00 / 0:00</span>
+        <label class="quality-label" for="quality-select">Quality</label>
+        <select id="quality-select" aria-label="Movie video quality">
+          <option value="auto">Auto / source</option>
+          <option value="original">Original</option>
+          <option value="1080p">1080p</option>
+          <option value="720p">720p</option>
+          <option value="480p">480p</option>
+        </select>
+      </div>
     </div>
   </section>
 
@@ -38,7 +58,7 @@
   </nav>
 
   <aside id="chat-panel" class="chat-panel" aria-label="Chat" hidden>
-    <header><h2>Chat</h2><button id="chat-close" aria-label="Close chat">×</button></header>
+    <header id="chat-drag-handle"><h2>Chat</h2><button id="chat-close" aria-label="Close chat">×</button></header>
     <div id="chat-messages" class="chat-messages"></div>
     <form id="chat-form">
       <input id="chat-input" maxlength="500" autocomplete="off" placeholder="Message">

@@ -7,6 +7,9 @@ export class WebRtcMesh {
     this.localTracks = new Map();
     this.remoteRoles = new Map();
     this.remoteTracks = new Map();
+    this.movieQuality = "auto";
+    this.movieQualityByPeer = new Map();
+    this.senderUpdates = new WeakMap();
   }
 
   getPeer(peerId) {
@@ -63,7 +66,8 @@ export class WebRtcMesh {
 
     for (const {track, stream, role} of this.localTracks.values()) {
       this.announceRole(peerId, stream, role);
-      peer.addTrack(track, stream);
+      const sender = peer.addTrack(track, stream);
+      this.configureSender(peerId, sender, track, role);
     }
     return peer;
   }
@@ -142,10 +146,116 @@ export class WebRtcMesh {
       for (const track of stream.getTracks()) {
         if (!existing.has(track.id)) {
           this.announceRole(peerId, stream, role);
-          peer.addTrack(track, stream);
+          const sender = peer.addTrack(track, stream);
+          this.configureSender(peerId, sender, track, role);
         }
       }
     }
+  }
+
+  configureSender(peerId, sender, track, role) {
+    if (role !== "movie") return;
+    const previous = this.senderUpdates.get(sender) || Promise.resolve();
+    const update = previous.catch(()=>{}).then(()=>this.applySenderParameters(peerId, sender, track));
+    this.senderUpdates.set(sender, update);
+    return update;
+  }
+
+  async applySenderParameters(peerId, sender, track) {
+    const peer = this.peers.get(peerId);
+    if (peer && !await this.waitForNegotiatedSender(peer, sender)) return;
+    const parameters = sender.getParameters?.();
+    if (!parameters?.encodings?.length) return;
+    const quality = this.movieQualityByPeer.get(peerId) || this.movieQuality;
+    const [maxHeight, maxBitrate] = ({
+      auto: [Infinity, 12_000_000],
+      original: [Infinity, 16_000_000],
+      "1080p": [1080, 10_000_000],
+      "720p": [720, 6_000_000],
+      "480p": [480, 3_000_000],
+    })[quality];
+    const sourceHeight = track.getSettings?.().height || maxHeight;
+    const scale = Number.isFinite(maxHeight) ? Math.max(1, sourceHeight / maxHeight) : 1;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const currentParameters = attempt === 0 ? parameters : sender.getParameters();
+      if (track.kind === "audio") {
+        currentParameters.encodings.forEach(encoding=>encoding.maxBitrate=256_000);
+      } else {
+        currentParameters.encodings.forEach(encoding=>{
+          encoding.maxBitrate = maxBitrate;
+          encoding.scaleResolutionDownBy = scale;
+        });
+      }
+      try {
+        await sender.setParameters(currentParameters);
+        return;
+      } catch (error) {
+        if (attempt === 0 && error.name === "InvalidModificationError") {
+          if (peer && !await this.waitForNegotiatedSender(peer, sender)) return;
+          continue;
+        }
+        window.dispatchEvent(new CustomEvent("webrtc-error", {
+          detail:{peerId, error, kind:track.kind, quality},
+        }));
+        return;
+      }
+    }
+  }
+
+  waitForNegotiatedSender(peer, sender) {
+    const isNegotiated = () => peer.getTransceivers?.()
+      .some(transceiver=>transceiver.sender === sender && transceiver.currentDirection !== null);
+    if (peer.signalingState === "stable" && isNegotiated()) return Promise.resolve(true);
+    return new Promise(resolve=>{
+      const check = () => {
+        if (peer.signalingState === "closed") {
+          peer.removeEventListener?.("signalingstatechange", check);
+          resolve(false);
+        } else if (peer.signalingState === "stable" && isNegotiated()) {
+          peer.removeEventListener?.("signalingstatechange", check);
+          resolve(true);
+        }
+      };
+      peer.addEventListener?.("signalingstatechange", check);
+      check();
+    });
+  }
+
+  async setMovieQualityForPeer(peerId, quality) {
+    if (!["auto", "original", "1080p", "720p", "480p"].includes(quality)) return;
+    this.movieQualityByPeer.set(peerId, quality);
+    const peer = this.peers.get(peerId);
+    if (!peer) return;
+    const updates = [];
+    for (const {track, role} of this.localTracks.values()) {
+      if (role !== "movie") continue;
+      const sender = peer.getSenders().find(item=>item.track?.id === track.id);
+      if (sender) updates.push(this.configureSender(peerId, sender, track, role));
+    }
+    await Promise.all(updates);
+  }
+
+  async setMovieQuality(quality) {
+    if (!["auto", "original", "1080p", "720p", "480p"].includes(quality)) return;
+    this.movieQuality = quality;
+    this.movieQualityByPeer.clear();
+    await Promise.all([...this.peers.keys()].map(peerId=>this.setMovieQualityForPeer(peerId, quality)));
+  }
+
+  async removeLocalTracks(role) {
+    const removed = [...this.localTracks.values()].filter(item=>item.role === role);
+    for (const [trackId, item] of this.localTracks) {
+      if (item.role === role) this.localTracks.delete(trackId);
+    }
+    const replacements = [];
+    for (const peer of this.peers.values()) {
+      for (const sender of peer.getSenders()) {
+        if (removed.some(item=>item.track.id === sender.track?.id)) {
+          replacements.push(sender.replaceTrack(null));
+        }
+      }
+    }
+    await Promise.all(replacements);
   }
 
   setTrackEnabled(role, enabled) {
@@ -159,6 +269,7 @@ export class WebRtcMesh {
   close(peerId) {
     this.peers.get(peerId)?.close();
     this.peers.delete(peerId);
+    this.movieQualityByPeer.delete(peerId);
     this.remoteRoles.delete(peerId);
     this.remoteTracks.delete(peerId);
   }
@@ -166,6 +277,7 @@ export class WebRtcMesh {
   closeAll() {
     for (const peer of this.peers.values()) peer.close();
     this.peers.clear();
+    this.movieQualityByPeer.clear();
     this.remoteRoles.clear();
     this.remoteTracks.clear();
   }

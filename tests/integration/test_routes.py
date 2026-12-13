@@ -10,5 +10,6 @@ def test_health_ready_and_create_room():
     response = client.post("/api/rooms", json={"password": "secret"})
     assert response.status_code == 200
     room_id = response.json["room_id"]
-    assert len(room_id) == 8
+    assert len(room_id) == 4
+    assert len(response.json["invite_token"]) >= 40
     assert client.get(f"/room/{room_id}").status_code == 200

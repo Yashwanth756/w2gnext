@@ -11,21 +11,30 @@ export class MovieManager {
     this.audioDestination = null;
   }
 
-  async prepareAudioCapture() {
+  async unlockAudioCapture() {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return false;
-
     try {
       this.audioContext ||= new AudioContextClass();
+      this.video.muted = false;
+      await this.audioContext.resume();
+      return this.audioContext.state === "running";
+    } catch (error) {
+      console.error("Movie audio could not be unlocked", error);
+      return false;
+    }
+  }
+
+  async prepareAudioCapture() {
+    if (!await this.unlockAudioCapture()) return false;
+    try {
       if (!this.audioSource) {
         this.audioSource = this.audioContext.createMediaElementSource(this.video);
         this.audioDestination = this.audioContext.createMediaStreamDestination();
         this.audioSource.connect(this.audioContext.destination);
         this.audioSource.connect(this.audioDestination);
       }
-      this.video.muted = false;
-      await this.audioContext.resume();
-      return this.audioContext.state === "running";
+      return true;
     } catch (error) {
       console.error("Movie audio capture could not be enabled", error);
       return false;

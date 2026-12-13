@@ -37,17 +37,43 @@ class PeerConnectionMock {
     this.remoteTracks = new Set();
     this.remoteCandidates = [];
     this.pendingCandidates = [];
+    this.listeners = new Map();
+  }
+  addEventListener(type, callback) {
+    const listeners = this.listeners.get(type) || [];
+    listeners.push(callback);
+    this.listeners.set(type, listeners);
+  }
+  removeEventListener(type, callback) {
+    this.listeners.set(type, (this.listeners.get(type) || []).filter(item=>item!==callback));
+  }
+  dispatchStateChange() {
+    for (const listener of this.listeners.get("signalingstatechange") || []) {
+      listener({type:"signalingstatechange"});
+    }
   }
   addTrack(track, stream) {
-    this.senders.push({track, stream});
+    const sender = {
+      track,
+      stream,
+      parameters:{encodings:[{}]},
+      getParameters() { return structuredClone(this.parameters); },
+      async setParameters(parameters) { this.parameters = parameters; },
+      async replaceTrack(nextTrack) { this.track = nextTrack; },
+    };
+    this.senders.push(sender);
     queueMicrotask(()=>this.onnegotiationneeded?.());
     return this.senders.at(-1);
   }
   getSenders() { return this.senders; }
+  getTransceivers() {
+    return this.senders.map(sender=>({sender, currentDirection:"sendrecv"}));
+  }
   async setLocalDescription(description) {
     if (description?.type === "rollback") {
       this.localDescription = null;
       this.signalingState = "stable";
+      this.dispatchStateChange();
       return;
     }
     const type = description?.type ||
@@ -58,10 +84,12 @@ class PeerConnectionMock {
       tracks:this.senders.map(({track,stream})=>({track,stream})),
     };
     this.signalingState = type === "offer" ? "have-local-offer" : "stable";
+    this.dispatchStateChange();
   }
   async setRemoteDescription(description) {
     this.remoteDescription = description;
     this.signalingState = description.type === "offer" ? "have-remote-offer" : "stable";
+    this.dispatchStateChange();
     for (const {track,stream} of description.tracks || []) {
       if (this.remoteTracks.has(track.id)) continue;
       this.remoteTracks.add(track.id);
@@ -70,11 +98,14 @@ class PeerConnectionMock {
   }
   async addIceCandidate(candidate) { this.remoteCandidates.push(candidate); }
   restartIce() {}
-  close() { this.signalingState = "closed"; }
+  close() {
+    this.signalingState = "closed";
+    this.dispatchStateChange();
+  }
 }
 
 function track(id, kind, label) {
-  return {id, kind, label, enabled:true};
+  return {id, kind, label, enabled:true, getSettings:()=>({height:1440})};
 }
 
 test("mesh negotiates bidirectional media, buffers ICE, and routes track roles", async () => {
@@ -128,6 +159,7 @@ test("mesh negotiates bidirectional media, buffers ICE, and routes track roles",
   host.addLocalTracks(mic, "microphone");
   host.addLocalTracks(camera, "camera");
   guest.addLocalTracks(guestMic, "microphone");
+  await host.setMovieQuality("720p");
 
   const deadline = Date.now() + 1500;
   while (Date.now() < deadline &&
@@ -140,6 +172,11 @@ test("mesh negotiates bidirectional media, buffers ICE, and routes track roles",
   assert.deepEqual(errors, []);
   assert.equal(hostPeer.senders.length, 4);
   assert.equal(guestPeer.senders.length, 1);
+  const movieVideoSender = hostPeer.senders.find(sender=>sender.track.id==="movie-video");
+  const movieAudioSender = hostPeer.senders.find(sender=>sender.track.id==="movie-audio");
+  assert.equal(movieVideoSender.parameters.encodings[0].scaleResolutionDownBy, 2);
+  assert.equal(movieVideoSender.parameters.encodings[0].maxBitrate, 6_000_000);
+  assert.equal(movieAudioSender.parameters.encodings[0].maxBitrate, 256_000);
   assert.ok(guestPeer.remoteCandidates.some(item=>item.candidate==="early-candidate"));
   assert.ok(received.some(item=>item.peerId==="A-host" && item.role==="movie" && item.track.kind==="video"));
   assert.ok(received.some(item=>item.peerId==="A-host" && item.role==="microphone" && item.track.kind==="audio"));

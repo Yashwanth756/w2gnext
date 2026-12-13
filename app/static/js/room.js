@@ -5,11 +5,12 @@ const shell = document.querySelector(".room-shell");
 const roomId = shell.dataset.room;
 const iceConfig = JSON.parse(shell.dataset.ice);
 const roomVideo = document.querySelector("#movie-video");
+const movieSource = document.querySelector("#movie-source");
 const remoteAudio = document.querySelector("#remote-audio");
 const remoteMovieAudio = document.querySelector("#movie-audio");
 const remoteAudioStream = new MediaStream();
 const remoteMovieAudioStream = new MediaStream();
-const movie = new MovieManager(roomVideo);
+const movie = new MovieManager(movieSource);
 const participantTiles = document.querySelector("#participant-tiles");
 const stageEmpty = document.querySelector("#stage-empty");
 const stageStatus = document.querySelector("#stage-status");
@@ -21,6 +22,11 @@ const cameraButton = document.querySelector("#camera-button");
 const chatPanel = document.querySelector("#chat-panel");
 const chatMessages = document.querySelector("#chat-messages");
 const toast = document.querySelector("#toast");
+const seekBar = document.querySelector("#seek-bar");
+const timeLabel = document.querySelector("#time-label");
+const qualitySelect = document.querySelector("#quality-select");
+const inviteTokenFromUrl = new URLSearchParams(location.hash.slice(1)).get("invite");
+if (inviteTokenFromUrl) sessionStorage.setItem(`room-invite-${roomId}`, inviteTokenFromUrl);
 const name = (sessionStorage.getItem("watch-name") || prompt("Your name", "Friend") || "Friend")
   .trim().slice(0, 24) || "Friend";
 const password = sessionStorage.getItem("watch-password") || "";
@@ -34,14 +40,19 @@ remoteMovieAudio.srcObject = remoteMovieAudioStream;
 let socket;
 let participantId = null;
 let isHost = false;
+let isPresenter = false;
 let hostId = null;
+let presenterId = null;
 let micStream = null;
 let cameraStream = null;
 let movieStream = null;
 let mesh = null;
 let seq = 0;
+let lastAppliedControlSeq = 0;
 let reconnectDelay = 1000;
 let manuallyClosed = false;
+let playbackState = {position:0, duration:0, state:"pause", seq:0};
+let playbackQueue = Promise.resolve();
 const participantNames = new Map();
 const remoteAudioRouting = new Map();
 const remoteAudioByPeer = new Map();
@@ -101,6 +112,7 @@ function connect() {
       room:roomId,
       name,
       password,
+      invite_token:sessionStorage.getItem(`room-invite-${roomId}`) || undefined,
       host_token:sessionStorage.getItem(`room-host-${roomId}`) || undefined,
       reconnect_token:sessionStorage.getItem(`reconnect-${roomId}`) || undefined,
     }));
@@ -113,7 +125,7 @@ function connect() {
       });
     } catch (error) {
       console.error("Could not process room message", error);
-      showToast("A room message could not be processed");
+      showToast("Could not read a room message");
     }
   });
   currentSocket.addEventListener("close", () => {
@@ -143,6 +155,30 @@ function addTile(id, label, stream) {
   tile.querySelector(".participant-name").textContent = label;
   if (stream) tile.querySelector("video").srcObject = stream;
   return tile;
+}
+
+function updatePresenterStatus() {
+  const hasPresenter = Boolean(presenterId);
+  controls.hidden = !hasPresenter;
+  if (!hasPresenter) {
+    stageEmpty.hidden = false;
+    stageStatus.textContent = "Choose a movie to share";
+    stageDetail.textContent = "Anyone can present a movie from their device. The file is never uploaded.";
+  } else if (isPresenter) {
+    stageStatus.textContent = movieStream ? "Your movie is on stage" : "Choose a local movie";
+    stageDetail.textContent = "Playback controls are synced for everyone in the room.";
+  } else {
+    stageEmpty.hidden = roomVideo.srcObject != null;
+    stageStatus.textContent = "Connecting to the movie";
+    stageDetail.textContent = "The presenter controls playback for everyone.";
+  }
+}
+
+function showLocalMovie() {
+  if (!movieStream) return;
+  roomVideo.srcObject = new MediaStream(movieStream.getVideoTracks());
+  roomVideo.muted = true;
+  roomVideo.play().catch(error=>showToast(`Local movie preview failed: ${error.message}`));
 }
 
 async function startMicrophone() {
@@ -198,13 +234,18 @@ async function handleJoined(data) {
   participantId = data.participant_id;
   isHost = data.host;
   hostId = data.host_id;
+  presenterId = data.presenter_id;
+  isPresenter = participantId === presenterId;
+  if (movieStream && !presenterId) {
+    presenterId = participantId;
+    isPresenter = true;
+    send({type:"presenter_claim"});
+  } else if (movieStream && !isPresenter) {
+    movie.cleanup();
+    movieStream = null;
+  }
   sessionStorage.setItem(`reconnect-${roomId}`, data.reconnect_token);
-  hostFileLabel.hidden = !isHost;
-  stageStatus.textContent = isHost ? "Choose a movie" : "Waiting for the host";
-  stageDetail.textContent = isHost
-    ? "Choose a local movie. It stays on this device."
-    : "The host's movie appears here when they start playback.";
-
+  hostFileLabel.hidden = false;
   mesh?.closeAll();
   mesh = new WebRtcMesh({iceConfig, participantId, send});
   participantNames.clear();
@@ -215,11 +256,65 @@ async function handleJoined(data) {
   }
   if (micStream) mesh.addLocalTracks(micStream, "microphone");
   if (cameraStream) mesh.addLocalTracks(cameraStream, "camera");
-  if (movieStream) mesh.addLocalTracks(movieStream, "movie");
+  if (movieStream && isPresenter) {
+    mesh.addLocalTracks(movieStream, "movie");
+    showLocalMovie();
+  }
   for (const message of data.chat || []) appendChat(message);
   document.querySelector("#chat-input").disabled = false;
-  applyPlayback(data.playback);
+  playbackState = data.playback || playbackState;
+  lastAppliedControlSeq = playbackState.seq || 0;
+  updatePresenterStatus();
+  renderPlayback(playbackState);
+  if (presenterId && !isPresenter) {
+    send({type:"quality", to:presenterId, quality:qualitySelect.value});
+  }
   if (!micStream) await startMicrophone();
+}
+
+async function handlePresenterChanged(payload) {
+  const oldPresenter = payload.previous_id;
+  const wasPresenter = isPresenter && participantId !== payload.presenter_id;
+  presenterId = payload.presenter_id;
+  isHost = participantId === hostId;
+  isPresenter = participantId === presenterId;
+  playbackState = payload.playback || {position:0,duration:0,state:"pause",seq:0};
+  lastAppliedControlSeq = playbackState.seq || 0;
+
+  if (wasPresenter) {
+    await mesh?.removeLocalTracks("movie");
+    movie.cleanup();
+    movieStream = null;
+    roomVideo.srcObject = null;
+    roomVideo.muted = true;
+    remoteMovieAudioStream.getTracks().forEach(track=>remoteMovieAudioStream.removeTrack(track));
+  } else if (oldPresenter && oldPresenter !== participantId) {
+    if (!isPresenter) {
+      roomVideo.srcObject = null;
+      roomVideo.muted = true;
+    } else {
+      showLocalMovie();
+    }
+    remoteMovieAudioByPresenter(oldPresenter);
+  }
+
+  if (!isPresenter) {
+    stageEmpty.hidden = false;
+    stageStatus.textContent = presenterId ? "Connecting to the movie" : "Choose a movie to share";
+    stageDetail.textContent = presenterId
+      ? "The presenter controls playback for everyone."
+      : "Anyone can present a movie from their device. The file is never uploaded.";
+  }
+  updatePresenterStatus();
+  renderPlayback(playbackState);
+  showToast(isPresenter ? "You are now presenting" : "Movie presenter changed");
+}
+
+function remoteMovieAudioByPresenter(peerId) {
+  for (const trackId of [...(remoteAudioByPeer.get(peerId) || [])]) {
+    const routing = remoteAudioRouting.get(trackId);
+    if (routing?.stream === remoteMovieAudioStream) removeRemoteTrack(trackId);
+  }
 }
 
 async function handleMessage(payload) {
@@ -231,13 +326,7 @@ async function handleMessage(payload) {
       const participant = payload.participant;
       participantNames.set(participant.id, participant.name);
       addTile(participant.id, participant.name);
-      if (participant.host) {
-        hostId = participant.id;
-        if (participantId !== hostId) {
-          isHost = false;
-          hostFileLabel.hidden = true;
-        }
-      }
+      if (participant.host) hostId = participant.id;
       if (participant.id !== participantId) mesh?.getPeer(participant.id);
       showToast(`${participant.name} joined`);
       break;
@@ -249,7 +338,7 @@ async function handleMessage(payload) {
       participantNames.delete(payload.participant_id);
       break;
     case "host_disconnected":
-      showToast("The host disconnected. The room will resume if they reconnect.");
+      showToast("The room creator disconnected. The room remains open.");
       break;
     case "chat":
       appendChat(payload.message);
@@ -264,12 +353,26 @@ async function handleMessage(payload) {
     case "media_role":
       mesh?.setRemoteRole(payload.from, payload.stream_id, payload.role);
       break;
+    case "quality":
+      if (isPresenter) await mesh?.setMovieQualityForPeer(payload.from, payload.quality);
+      break;
+    case "presenter_changed":
+      await handlePresenterChanged(payload);
+      break;
+    case "playback_request":
+      playbackQueue = playbackQueue
+        .catch(error=>console.error("Earlier playback request failed", error))
+        .then(()=>handlePlaybackRequest(payload));
+      await playbackQueue;
+      break;
     case "playback":
-      applyPlayback(payload);
+      playbackState = payload;
+      lastAppliedControlSeq = Math.max(lastAppliedControlSeq, payload.seq || 0);
+      renderPlayback(payload);
       break;
     case "kicked":
       manuallyClosed = true;
-      showToast("The host removed you from the room");
+      showToast("The room creator removed you from the room");
       socket.close();
       break;
     case "error":
@@ -305,44 +408,85 @@ function formatTime(seconds) {
   return `${Math.floor(total/60)}:${String(total%60).padStart(2,"0")}`;
 }
 
-function applyPlayback(playback) {
+function renderPlayback(playback) {
   if (!playback) return;
-  if (isHost && playback.state === "play") movie.play().catch(error=>showToast(error.message));
-  if (isHost && playback.state === "pause") movie.pause();
-  if (playback.state === "change" && !isHost) {
-    stageStatus.textContent = "The host is preparing a movie";
-  }
+  const duration = Number.isFinite(playback.duration) ? playback.duration : 0;
+  const position = Number.isFinite(playback.position) ? playback.position : 0;
+  if (duration > 0) seekBar.value = String(Math.max(0, Math.min(100, position / duration * 100)));
+  seekBar.disabled = duration <= 0;
+  timeLabel.textContent = `${formatTime(position)} / ${formatTime(duration)}`;
   document.querySelector("#play-button").textContent = playback.state === "play" ? "Ⅱ" : "▶";
 }
 
+function currentDuration() {
+  return Number.isFinite(movie.video.duration) ? movie.video.duration : playbackState.duration || 0;
+}
+
+function currentPosition() {
+  return isPresenter && Number.isFinite(movie.video.currentTime)
+    ? movie.video.currentTime
+    : playbackState.position || 0;
+}
+
+function requestPlayback(state, position=currentPosition()) {
+  if (!presenterId) {
+    showToast("Choose a movie presenter first");
+    return;
+  }
+  const duration = currentDuration();
+  send({type:"playback", state, position, duration});
+}
+
+async function handlePlaybackRequest(request) {
+  if (!isPresenter || !movieStream || request.seq <= lastAppliedControlSeq) return;
+  try {
+    if (request.state === "play") await movie.play();
+    if (request.state === "pause") movie.pause();
+    if (request.state === "seek") movie.seek(request.position);
+    lastAppliedControlSeq = request.seq;
+    const duration = currentDuration();
+    const position = Number.isFinite(movie.video.currentTime) ? movie.video.currentTime : 0;
+    send({
+      type:"playback_applied",
+      control_seq:request.seq,
+      playing:!movie.video.paused,
+      position,
+      duration,
+      wall_time:Date.now()/1000,
+    });
+  } catch (error) {
+    showToast(`Presenter could not apply the playback request: ${error.message}`);
+  }
+}
+
 async function broadcastMovie(file) {
-  if (!isHost) return;
+  if (!file || !window.confirm("Take over movie presentation? Everyone will see and control this local file.")) {
+    document.querySelector("#host-file").value = "";
+    return;
+  }
   stageStatus.textContent = "Preparing local playback...";
   try {
-    const audioCaptureReady = await movie.prepareAudioCapture();
+    await mesh?.removeLocalTracks("movie");
+    if (movieStream) movie.cleanup();
+    movieStream = null;
+    await movie.unlockAudioCapture();
     const {info, advice} = await movie.load(file);
+    const audioCaptureReady = await movie.prepareAudioCapture();
     const compatibility = document.querySelector("#compatibility");
     compatibility.hidden = false;
     document.querySelector("#compatibility-title").textContent = `${info.name} selected`;
     document.querySelector("#compatibility-detail").textContent = advice;
     setTimeout(()=>compatibility.hidden=true, 9000);
     movieStream = await movie.capture();
-    const videoTracks = movieStream.getVideoTracks();
-    if (!videoTracks.length) throw new Error("No movie video track could be captured.");
+    if (!movieStream.getVideoTracks().length) throw new Error("No movie video track could be captured.");
     stageEmpty.hidden = true;
-    controls.hidden = false;
-    roomVideo.muted = false;
-    roomVideo.volume = 1;
     await movie.play();
+    showLocalMovie();
+    send({type:"presenter_claim"});
+    isPresenter = true;
+    controls.hidden = false;
     mesh?.addLocalTracks(movieStream, "movie");
-    send({
-      type:"playback",
-      state:"change",
-      position:0,
-      wall_time:Date.now()/1000,
-      media_id:crypto.randomUUID(),
-    });
-    send({type:"playback", state:"play", position:0, wall_time:Date.now()/1000});
+    await mesh?.setMovieQuality(qualitySelect.value);
     if (!movieStream.getAudioTracks().length) {
       showToast("Movie video is ready, but this browser did not provide a movie audio track");
     } else if (!audioCaptureReady) {
@@ -352,7 +496,10 @@ async function broadcastMovie(file) {
     }
   } catch (error) {
     stageStatus.textContent = "Movie could not be shared";
+    stageEmpty.hidden = false;
     showToast(`Could not play this file: ${error.message}`);
+  } finally {
+    document.querySelector("#host-file").value = "";
   }
 }
 
@@ -361,33 +508,50 @@ document.querySelector("#host-file").addEventListener("change", event=>{
   if (file) broadcastMovie(file);
 });
 
-document.querySelector("#play-button").addEventListener("click", async ()=>{
-  if (!isHost || !movieStream) return;
-  try {
-    if (roomVideo.paused) {
-      await movie.play();
-      send({type:"playback", state:"play", position:roomVideo.currentTime, wall_time:Date.now()/1000});
-    } else {
-      movie.pause();
-      send({type:"playback", state:"pause", position:roomVideo.currentTime, wall_time:Date.now()/1000});
-    }
-  } catch (error) {
-    showToast(`Playback failed: ${error.message}`);
+document.querySelector("#play-button").addEventListener("click", ()=>{
+  requestPlayback(playbackState.state === "play" ? "pause" : "play");
+});
+document.querySelector("#back-button").addEventListener("click", ()=>{
+  requestPlayback("seek", Math.max(0, currentPosition() - 10));
+});
+document.querySelector("#forward-button").addEventListener("click", ()=>{
+  requestPlayback("seek", Math.min(currentDuration(), currentPosition() + 10));
+});
+seekBar.addEventListener("change", event=>{
+  const duration = currentDuration();
+  if (duration <= 0) return;
+  requestPlayback("seek", duration * (Number(event.target.value) / 100));
+});
+
+let lastPlaybackSyncAt = 0;
+movie.video.addEventListener("timeupdate", ()=>{
+  if (!isPresenter) return;
+  const duration = currentDuration();
+  const position = Number.isFinite(movie.video.currentTime) ? movie.video.currentTime : 0;
+  playbackState = {state:movie.video.paused ? "pause" : "play", position, duration, seq:lastAppliedControlSeq};
+  renderPlayback(playbackState);
+  if (Date.now() - lastPlaybackSyncAt >= 1000 && lastAppliedControlSeq > 0) {
+    lastPlaybackSyncAt = Date.now();
+    send({
+      type:"playback_sync",
+      control_seq:lastAppliedControlSeq,
+      playing:!movie.video.paused,
+      position,
+      duration,
+      wall_time:Date.now()/1000,
+    });
   }
 });
 
-document.querySelector("#seek-bar").addEventListener("change", event=>{
-  if (!isHost || !Number.isFinite(roomVideo.duration)) return;
-  const position = roomVideo.duration * (Number(event.target.value)/100);
-  movie.seek(position);
-  send({type:"playback", state:"seek", position, wall_time:Date.now()/1000});
-});
-
-roomVideo.addEventListener("timeupdate", ()=>{
-  if (isHost && roomVideo.duration) {
-    document.querySelector("#seek-bar").value = String(roomVideo.currentTime/roomVideo.duration*100);
-    document.querySelector("#time-label").textContent =
-      `${formatTime(roomVideo.currentTime)} / ${formatTime(roomVideo.duration)}`;
+qualitySelect.addEventListener("change", async ()=>{
+  try {
+    if (isPresenter) {
+      await mesh?.setMovieQuality(qualitySelect.value);
+    } else if (presenterId) {
+      send({type:"quality", to:presenterId, quality:qualitySelect.value});
+    }
+  } catch (error) {
+    showToast(`Could not change video quality: ${error.message}`);
   }
 });
 
@@ -412,7 +576,7 @@ document.querySelector("#audio-button").addEventListener("click", async ()=>{
   try {
     await movie.enableAudio();
     await Promise.all([remoteAudio.play(), remoteMovieAudio.play()]);
-    if (!isHost) await roomVideo.play().catch(()=>{});
+    if (!isPresenter) await roomVideo.play().catch(()=>{});
     showToast("Call and movie audio enabled");
   } catch (error) {
     showToast(`Audio could not be enabled: ${error.message}`);
@@ -426,13 +590,52 @@ document.querySelector("#invite-button").addEventListener("click", async ()=>{
     showToast("Copy this room link: " + location.href);
   }
 });
+document.querySelector("#participants-button").addEventListener("click", ()=>{
+  shell.classList.toggle("hide-participants");
+});
+document.querySelector("#fit-button").addEventListener("click", ()=>{
+  document.querySelector("#stage").classList.toggle("fit-cover");
+});
+document.querySelector("#fullscreen-button").addEventListener("click", async ()=>{
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await shell.requestFullscreen();
+  } catch (error) {
+    showToast(`Fullscreen is unavailable: ${error.message}`);
+  }
+});
+
+const chatDragHandle = document.querySelector("#chat-drag-handle");
+chatDragHandle.addEventListener("pointerdown", event=>{
+  if (event.target.closest("button")) return;
+  const bounds = chatPanel.getBoundingClientRect();
+  const offsetX = event.clientX - bounds.left;
+  const offsetY = event.clientY - bounds.top;
+  chatDragHandle.setPointerCapture(event.pointerId);
+  const move = moveEvent=>{
+    const left = Math.max(0, Math.min(window.innerWidth - chatPanel.offsetWidth, moveEvent.clientX - offsetX));
+    const top = Math.max(0, Math.min(window.innerHeight - chatPanel.offsetHeight, moveEvent.clientY - offsetY));
+    chatPanel.style.left = `${left}px`;
+    chatPanel.style.top = `${top}px`;
+    chatPanel.style.right = "auto";
+    chatPanel.style.bottom = "auto";
+  };
+  const finish = ()=>{
+    chatDragHandle.removeEventListener("pointermove", move);
+    chatDragHandle.removeEventListener("pointerup", finish);
+    chatDragHandle.removeEventListener("pointercancel", finish);
+  };
+  chatDragHandle.addEventListener("pointermove", move);
+  chatDragHandle.addEventListener("pointerup", finish);
+  chatDragHandle.addEventListener("pointercancel", finish);
+});
 
 window.addEventListener("remote-track", event=>{
   const {peerId, track, role} = event.detail;
   if (track.kind === "audio") routeRemoteAudio(peerId, track, role);
   if (track.kind !== "video") return;
   const label = participantNames.get(peerId) || `Participant ${peerId.slice(0,5)}`;
-  if (peerId === hostId && role === "movie") {
+  if (peerId === presenterId && role === "movie") {
     roomVideo.srcObject = new MediaStream([track]);
     roomVideo.muted = true;
     stageEmpty.hidden = true;
@@ -453,8 +656,13 @@ window.addEventListener("peer-state", event=>{
   }
 });
 window.addEventListener("webrtc-error", event=>{
-  console.error("WebRTC negotiation failed", event.detail.error);
-  showToast(`Call connection failed: ${event.detail.error.message}`);
+  console.error(
+    "WebRTC operation failed",
+    event.detail.kind || "negotiation",
+    event.detail.quality || "",
+    event.detail.error,
+  );
+  showToast(`Call or movie connection failed: ${event.detail.error.message}`);
 });
 
 document.addEventListener("visibilitychange", ()=>{

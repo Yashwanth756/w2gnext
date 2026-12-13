@@ -82,7 +82,7 @@ def test_origin_check_allows_same_host_despite_stale_config_and_rejects_other_ho
 
     same_origin = Client.connect(endpoint, headers=websocket_headers(signaling_server))
     try:
-        same_origin.send(json.dumps({"type":"join", "room":"MISSING1", "name":"Test"}))
+        same_origin.send(json.dumps({"type":"join", "room":"ABCD", "name":"Test"}))
         assert receive_json(same_origin)["code"] == "join_failed"
     finally:
         close_client(same_origin)
@@ -120,6 +120,7 @@ def test_websocket_join_chat_and_peer_signaling(signaling_server):
             "room":room["room_id"],
             "name":"Host",
             "password":"party",
+            "invite_token":room["invite_token"],
             "host_token":room["host_token"],
         }))
         host_joined = receive_json(host)
@@ -135,6 +136,7 @@ def test_websocket_join_chat_and_peer_signaling(signaling_server):
             "room":room["room_id"],
             "name":"Guest",
             "password":"party",
+            "invite_token":room["invite_token"],
         }))
         guest_joined = receive_json(guest)
         assert guest_joined["type"] == "joined"
@@ -163,25 +165,42 @@ def test_websocket_join_chat_and_peer_signaling(signaling_server):
         assert received_candidate["type"] == "ice"
         assert received_candidate["from"] == guest_joined["participant_id"]
 
-        guest.send(json.dumps({
-            "type":"playback",
-            "state":"pause",
-            "seq":1,
-            "position":0,
-            "wall_time":time.time(),
-        }))
-        assert receive_json(guest)["code"] == "invalid_message"
+        guest.send(json.dumps({"type":"presenter_claim"}))
+        claim = receive_json(guest)
+        assert claim["type"] == "presenter_changed"
+        assert claim["presenter_id"] == guest_joined["participant_id"]
+        assert receive_json(host)["type"] == "presenter_changed"
+
         host.send(json.dumps({
             "type":"playback",
             "state":"play",
-            "seq":1,
+            "duration":120,
             "position":12.5,
+        }))
+        request = receive_json(guest)
+        assert request["type"] == "playback_request"
+        assert request["from"] == host_joined["participant_id"]
+        guest.send(json.dumps({
+            "type":"playback_applied",
+            "control_seq":request["seq"],
+            "playing":True,
+            "position":12.5,
+            "duration":120,
             "wall_time":time.time(),
         }))
-        assert receive_json(host)["state"] == "play"
         playback = receive_json(guest)
+        assert playback["type"] == "playback"
         assert playback["state"] == "play"
         assert playback["position"] == 12.5
+        assert receive_json(host)["position"] == 12.5
+
+        host.send(json.dumps({
+            "type":"playback",
+            "state":"seek",
+            "position":True,
+            "duration":120,
+        }))
+        assert receive_json(host)["code"] == "invalid_message"
     finally:
         host.close()
         if guest:
