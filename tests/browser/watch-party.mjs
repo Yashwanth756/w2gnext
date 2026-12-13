@@ -1,0 +1,180 @@
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {createServer} from "node:net";
+import {chromium} from "playwright";
+
+const port = await new Promise((resolve, reject)=>{
+  const server = createServer();
+  server.once("error", reject);
+  server.listen(0, "127.0.0.1", ()=>{
+    const assigned = server.address().port;
+    server.close(()=>resolve(assigned));
+  });
+});
+const origin = `http://127.0.0.1:${port}`;
+const app = spawn(
+  ".venv/bin/python",
+  ["-m","gunicorn","wsgi:app","--bind",`127.0.0.1:${port}`,"--workers","1",
+   "--worker-class","gthread","--threads","20","--log-level","error"],
+  {env:{...process.env, APP_ORIGIN:origin}, stdio:"ignore"},
+);
+
+let browser;
+try {
+  let ready = false;
+  for (let attempt=0; attempt<100; attempt++) {
+    if (app.exitCode !== null) throw new Error("Gunicorn exited before startup");
+    try {
+      const response = await fetch(`${origin}/health`);
+      ready = response.ok;
+      if (ready) break;
+    } catch {}
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  assert.equal(ready, true, "Flask/Gunicorn should become ready");
+
+  browser = await chromium.launch({
+    headless:true,
+    args:[
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+      "--autoplay-policy=no-user-gesture-required",
+    ],
+  });
+  const errors = [];
+  const contextOptions = {
+    permissions:["camera","microphone","clipboard-read","clipboard-write"],
+    viewport:{width:390,height:844},
+  };
+  const hostContext = await browser.newContext(contextOptions);
+  const guestContext = await browser.newContext(contextOptions);
+  const host = await hostContext.newPage();
+  const guest = await guestContext.newPage();
+  for (const page of [host,guest]) {
+    page.on("pageerror", error=>{
+      errors.push(error);
+      console.error("Browser page error:", error.message);
+    });
+    page.on("console", message=>{
+      if (message.type() === "error") console.error("Browser console:", message.text());
+    });
+    page.on("requestfailed", request=>{
+      console.error("Browser request failed:", request.url(), request.failure()?.errorText);
+    });
+  }
+  guest.on("dialog", dialog=>dialog.accept("Guest"));
+  await guestContext.addInitScript(()=>sessionStorage.setItem("watch-name","Guest"));
+
+  await host.goto(origin);
+  await host.locator("#display-name").fill("Host");
+  await host.locator("#create-room").click();
+  await host.locator(".room-shell").waitFor({timeout:10000});
+  const roomUrl = host.url();
+  await guest.goto(roomUrl, {waitUntil:"domcontentloaded"});
+
+  try {
+    await host.waitForFunction(()=>document.querySelectorAll(".participant").length >= 1, null, {timeout:8000});
+  } catch (error) {
+    console.error("Host join diagnostics:", await host.locator("body").innerText());
+    console.error("Guest join diagnostics:", guest.url(), await guest.locator("body").innerText());
+    throw error;
+  }
+  await guest.waitForFunction(()=>document.querySelectorAll(".participant").length >= 1, null, {timeout:8000});
+  await host.waitForFunction(
+    ()=>document.querySelector("#remote-audio").srcObject?.getAudioTracks().length > 0,
+    null,
+    {timeout:20000},
+  );
+  await guest.waitForFunction(
+    ()=>document.querySelector("#remote-audio").srcObject?.getAudioTracks().length > 0,
+    null,
+    {timeout:20000},
+  );
+  await host.locator("#audio-button").click();
+  await guest.locator("#audio-button").click();
+  await host.waitForFunction(()=>!document.querySelector("#remote-audio").paused);
+  await guest.waitForFunction(()=>!document.querySelector("#remote-audio").paused);
+  await host.locator("#mic-button").click();
+  assert.equal(await host.locator("#mic-button").getAttribute("aria-label"), "Unmute microphone");
+  await host.locator("#mic-button").click();
+  assert.equal(await host.locator("#mic-button").getAttribute("aria-label"), "Mute microphone");
+
+  await guest.locator("#camera-button").click();
+  await host.waitForFunction(
+    ()=>[...document.querySelectorAll(".participant video")]
+      .some(video=>video.srcObject?.getVideoTracks().length > 0),
+    null,
+    {timeout:20000},
+  );
+
+  await guest.locator("#chat-button").click();
+  await host.locator("#chat-button").click();
+  await guest.locator("#chat-input").fill("browser test chat");
+  await guest.locator("#chat-form button[type=submit]").click();
+  await host.getByText("browser test chat").waitFor({timeout:5000});
+  await guest.getByText("browser test chat").waitFor({timeout:5000});
+
+  await host.locator("#chat-close").click();
+  await guest.locator("#chat-close").click();
+  await host.locator("#stage").click();
+  const bytes = await host.evaluate(async ()=>{
+    const canvas = document.createElement("canvas");
+    canvas.width = 320;
+    canvas.height = 180;
+    const context = canvas.getContext("2d");
+    const audioContext = new AudioContext();
+    await audioContext.resume();
+    const oscillator = audioContext.createOscillator();
+    const destination = audioContext.createMediaStreamDestination();
+    oscillator.connect(destination);
+    oscillator.start();
+    const videoStream = canvas.captureStream(15);
+    const stream = new MediaStream([
+      ...videoStream.getVideoTracks(),
+      ...destination.stream.getAudioTracks(),
+    ]);
+    const recorder = new MediaRecorder(stream, {mimeType:"video/webm;codecs=vp8,opus"});
+    const chunks = [];
+    recorder.ondataavailable = event=>event.data.size && chunks.push(event.data);
+    recorder.start();
+    const draw = () => {
+      context.fillStyle = `hsl(${Date.now()%360} 70% 40%)`;
+      context.fillRect(0,0,320,180);
+      if (recorder.state === "recording") requestAnimationFrame(draw);
+    };
+    draw();
+    await new Promise(resolve=>setTimeout(resolve,1200));
+    const stopped = new Promise(resolve=>recorder.addEventListener("stop",resolve,{once:true}));
+    recorder.stop();
+    await stopped;
+    oscillator.stop();
+    await audioContext.close();
+    stream.getTracks().forEach(track=>track.stop());
+    videoStream.getTracks().forEach(track=>track.stop());
+    const blob = new Blob(chunks,{type:"video/webm"});
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
+  });
+  await host.locator("#host-file").setInputFiles({
+    name:"browser-smoke.webm",
+    mimeType:"video/webm",
+    buffer:Buffer.from(bytes),
+  });
+  await guest.waitForFunction(
+    ()=>document.querySelector("#movie-video").srcObject?.getVideoTracks().length > 0,
+    null,
+    {timeout:20000},
+  );
+  await guest.waitForFunction(
+    ()=>document.querySelector("#remote-audio").srcObject?.getAudioTracks().length >= 2,
+    null,
+    {timeout:20000},
+  );
+
+  assert.deepEqual(errors, [], "browser pages should not throw JavaScript errors");
+  console.log("Browser E2E passed: authenticated host, microphone and movie audio tracks, camera, chat, and local movie video.");
+  await hostContext.close();
+  await guestContext.close();
+} finally {
+  await browser?.close();
+  app.kill("SIGTERM");
+}

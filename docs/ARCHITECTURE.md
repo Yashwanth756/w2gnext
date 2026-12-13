@@ -11,13 +11,12 @@ The host's browser opens a local object URL for the selected file and uses nativ
 - Optional host camera track
 - One peer connection for each participant pair
 
-Guets receive remote tracks in a mesh, not seekable media. Seeking is initiated by the host against its local player and distributed as a playback command. There is no movie HTTP endpoint and movie bytes never enter Flask.
+Guests receive remote tracks in a mesh, not seekable media. Seeking is initiated by the host against its local player; the live captured stream follows the host. There is no movie HTTP endpoint and movie bytes never enter Flask.
 
 ## Format decision tree
 
-1. Native `<video>` playback plus `captureStream()` is the fast path.
-2. Supported codecs in unusual containers use a lazy local FFmpeg WebAssembly remux attempt.
-3. Unsupported codecs use local audio/video transcoding in a Web Worker.
-4. If conversion is not timely or browser capture is unavailable, the UI shows desktop/native/FFmpeg fallback instructions.
+1. The browser decodes the selected local file using native `<video>`.
+2. The app waits for an actual decoded frame and verifies that `captureStream()` returns a video track.
+3. If decoding or capture fails, the user is told to use a browser-supported file or a desktop browser.
 
-The worker holds only browser-side chunks and never uploads them.
+Local remuxing and transcoding are not implemented. The app does not load large files into JavaScript memory and does not upload files.

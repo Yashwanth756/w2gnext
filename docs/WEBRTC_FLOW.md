@@ -1,7 +1,7 @@
 # WebRTC flow
 
-Each participant joins `/ws`, receives a server-issued participant ID, and learns the room host and existing participants. For WebRTC negotiation, participants with the lexicographically smaller ID initiate. Signaling carries SDP offer/answer and ICE candidate envelopes; the recipient is checked against room membership.
+Each participant joins `/ws`, receives a server-issued participant ID and a private reconnect token, and learns the room host and existing participants. Both peers may negotiate when adding local tracks; the WebRTC perfect-negotiation pattern resolves offer collisions. Signaling carries SDP offer/answer, ICE candidates, and per-stream media roles; the server checks that the target belongs to the same room.
 
-Candidate gathering, remote descriptions, ICE restarts, track replacement, and peer cleanup are managed in `webrtc/mesh.js`. Host media is added when the file is selected. Microphone and camera tracks are added independently and remain live across movie pauses.
+Candidates arriving before a remote description are buffered. Remote descriptions, one ICE restart attempt, role-based track routing, and peer cleanup are managed in `webrtc/mesh.js`. Host movie, microphone, and optional camera tracks are distinct; pausing the movie does not pause the microphone.
 
 Voice has the highest priority in UX: echo cancellation, noise suppression, and AGC are requested; the UI provides independent mute and audio unlock. Movie audio and voice are separate tracks so congestion and future codec policy can prioritize voice.

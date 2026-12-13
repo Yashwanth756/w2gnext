@@ -1,8 +1,9 @@
 import json
+import math
 import threading
-from pydantic import ValidationError
 
-from .rooms import RoomStore
+from flask import request
+
 from .routes import room_store
 from .security import RateLimiter
 
@@ -16,27 +17,32 @@ def register_signaling(app, sock):
     limit_lock = threading.RLock()
 
     def origin_allowed():
-        origin = app.config.get("APP_ORIGIN")
-        return not origin or origin == "*"
+        origin = request.headers.get("Origin")
+        allowed = app.config.get("APP_ORIGIN", "")
+        return bool(origin and allowed and origin.rstrip("/") == allowed.rstrip("/"))
 
     def send(ws, payload):
         try:
-            ws.send(json.dumps(payload, separators=(",", ":")))
+            ws.send(json.dumps(payload, separators=(",", ":"), allow_nan=False))
+            return True
         except Exception:
             return False
-        return True
 
     def broadcast(room_id, payload, exclude=None):
-        room = room_store.get(room_id)
-        if not room:
-            return
-        with room_store.lock:
-            targets = [p["ws"] for p in room["participants"].values() if p["ws"] is not exclude]
+        participants = room_store.connected_sockets(room_id)
+        targets = [
+            participant["ws"] for participant in participants
+            if participant["ws"] is not exclude
+        ]
         for ws in targets:
             send(ws, payload)
 
     @sock.route("/ws")
     def websocket(ws):
+        if not origin_allowed():
+            send(ws, {"type": "error", "code": "origin_denied"})
+            return
+
         room_id = None
         participant_id = None
         try:
@@ -44,7 +50,7 @@ def register_signaling(app, sock):
                 raw = ws.receive()
                 if raw is None:
                     break
-                if len(raw) > 16384:
+                if len(raw) > 65536:
                     send(ws, {"type": "error", "code": "message_too_large"})
                     continue
                 try:
@@ -54,44 +60,54 @@ def register_signaling(app, sock):
                     message_type = payload.get("type")
 
                     if message_type == "join":
-                        if room_id:
+                        if participant_id:
                             raise SignalError("Already joined")
                         room_id = str(payload.get("room", ""))
                         name = str(payload.get("name", "")).strip()
-                        password = str(payload.get("password", ""))
-                        if len(name) < 1 or len(name) > 24:
-                            raise SignalError("Invalid display name")
-                        participant_id, error = room_store.join(
-                            room_id, name, password, ws,
+                        if not 8 <= len(room_id) <= 8 or not 1 <= len(name) <= 24:
+                            raise SignalError("Invalid room or display name")
+                        joined, error = room_store.join(
+                            room_id,
+                            name,
+                            str(payload.get("password", "")),
+                            ws,
+                            host_token=payload.get("host_token"),
                             reconnect_token=payload.get("reconnect_token"),
                         )
                         if error:
                             send(ws, {"type": "error", "code": "join_failed", "message": error})
+                            room_id = None
                             continue
+                        participant_id = joined["id"]
                         with limit_lock:
-                            limiters[participant_id] = RateLimiter()
-                        room = room_store.get(room_id)
+                            limiters[participant_id] = RateLimiter(limit=120, window_seconds=10)
+                        snapshot = room_store.snapshot(room_id)
                         send(ws, {
                             "type": "joined",
                             "room": room_id,
                             "participant_id": participant_id,
-                            "host": room_store.is_host(room_id, participant_id),
-                            "host_id": room["host_id"],
-                            "participants": [
-                                {"id": pid, "name": p["name"]}
-                                for pid, p in room["participants"].items()
-                            ],
-                            "playback": room["playback"],
-                            "chat": list(room["chat"]),
+                            "reconnect_token": joined["reconnect_token"],
+                            "host": joined["is_host"],
+                            "host_id": snapshot["host_id"],
+                            "participants": snapshot["participants"],
+                            "playback": snapshot["playback"],
+                            "chat": snapshot["chat"],
                         })
                         broadcast(room_id, {
                             "type": "participant_joined",
-                            "participant": {"id": participant_id, "name": name},
+                            "participant": {
+                                "id": participant_id,
+                                "name": name,
+                                "host": joined["is_host"],
+                            },
+                            "host_id": snapshot["host_id"],
                         }, exclude=ws)
                         continue
 
                     if not room_id or not participant_id:
                         raise SignalError("Join first")
+                    if not room_store.participant(room_id, participant_id):
+                        raise SignalError("You are no longer in this room")
 
                     with limit_lock:
                         limiter = limiters.setdefault(participant_id, RateLimiter())
@@ -100,82 +116,87 @@ def register_signaling(app, sock):
                             continue
 
                     if message_type == "chat":
-                        text = str(payload.get("text", "")).strip()
-                        if not 1 <= len(text) <= 500:
+                        text = payload.get("text")
+                        if not isinstance(text, str) or not 1 <= len(text.strip()) <= 500:
                             raise SignalError("Chat text must be 1-500 characters")
-                        message = room_store.add_chat(room_id, participant_id, text)
+                        message = room_store.add_chat(room_id, participant_id, text.strip())
                         if message:
                             broadcast(room_id, {"type": "chat", "message": message})
 
                     elif message_type == "heartbeat":
-                        room = room_store.get(room_id)
-                        if room and participant_id in room["participants"]:
-                            room["participants"][participant_id]["heartbeat"] = __import__("time").time()
+                        room_store.touch_heartbeat(room_id, participant_id)
                         send(ws, {"type": "heartbeat", "timestamp": payload.get("timestamp")})
 
                     elif message_type == "playback":
-                        room = room_store.get(room_id)
-                        if not room:
-                            raise SignalError("Room unavailable")
-                        if not room_store.is_host(room_id, participant_id):
-                            raise SignalError("Only the host may control playback")
                         state = payload.get("state")
                         if state not in {"play", "pause", "seek", "change", "stop"}:
                             raise SignalError("Invalid playback state")
-                        seq = int(payload.get("seq", 0))
-                        position = float(payload.get("position", 0))
-                        wall_time = float(payload.get("wall_time", 0))
-                        if position < 0 or wall_time < 0:
+                        seq = payload.get("seq")
+                        position = payload.get("position", 0)
+                        wall_time = payload.get("wall_time", 0)
+                        if (not isinstance(seq, int) or isinstance(seq, bool) or seq < 1
+                                or not isinstance(position, (int, float))
+                                or not isinstance(wall_time, (int, float))
+                                or not math.isfinite(position) or not math.isfinite(wall_time)
+                                or position < 0 or wall_time < 0):
                             raise SignalError("Invalid playback timestamp")
-                        if seq < room["playback"]["seq"]:
-                            raise SignalError("Stale playback command")
-                        room["playback"] = {
-                            "state": state,
-                            "position": position,
-                            "wall_time": wall_time,
-                            "seq": seq,
-                            "media_id": str(payload.get("media_id", ""))[:64] or None,
-                        }
-                        room["updated_at"] = __import__("time").time()
+                        playback, error = room_store.update_playback(
+                            room_id,
+                            participant_id,
+                            state,
+                            position,
+                            wall_time,
+                            seq,
+                            str(payload.get("media_id", ""))[:64] or None,
+                        )
+                        if error:
+                            raise SignalError(error)
                         broadcast(room_id, {
                             "type": "playback",
                             "sender": participant_id,
-                            "seq": seq,
-                            "state": state,
-                            "position": position,
-                            "wall_time": wall_time,
-                            "media_id": room["playback"]["media_id"],
+                            **playback,
                         })
 
-                    elif message_type in {"offer", "answer", "ice", "device_state", "quality"}:
+                    elif message_type in {"offer", "answer", "ice", "media_role"}:
                         target = payload.get("to")
-                        if not isinstance(target, str) or len(target) > 64:
+                        if not isinstance(target, str) or len(target) > 128:
                             raise SignalError("Invalid signaling target")
-                        room = room_store.get(room_id)
-                        if not room or target not in room["participants"]:
-                            raise SignalError("Target is not in the room")
+                        recipient = room_store.participant(room_id, target)
+                        if not recipient:
+                            raise SignalError("Target is not connected to the room")
+                        if message_type == "media_role":
+                            if not isinstance(payload.get("stream_id"), str) or len(payload["stream_id"]) > 256:
+                                raise SignalError("Invalid media stream id")
+                            if payload.get("role") not in {"movie", "microphone", "camera"}:
+                                raise SignalError("Invalid media role")
+                        elif message_type == "ice":
+                            candidate = payload.get("candidate")
+                            if candidate is not None and not isinstance(candidate, dict):
+                                raise SignalError("Invalid ICE candidate")
+                        elif not isinstance(payload.get("sdp"), dict):
+                            raise SignalError("Invalid session description")
                         payload_out = dict(payload)
                         payload_out["from"] = participant_id
-                        send(room["participants"][target]["ws"], payload_out)
+                        send(recipient["ws"], payload_out)
 
                     elif message_type == "kick":
                         if not room_store.is_host(room_id, participant_id):
                             raise SignalError("Only the host may kick participants")
                         target = payload.get("target")
-                        room = room_store.get(room_id)
-                        if not room or target not in room["participants"]:
+                        recipient = room_store.participant(room_id, target) if isinstance(target, str) else None
+                        if not recipient:
                             raise SignalError("Invalid kick target")
-                        send(room["participants"][target]["ws"], {"type": "kicked"})
-                        room_store.leave(room_id, target)
+                        send(recipient["ws"], {"type": "kicked"})
+                        room_store.leave(room_id, target, recipient["ws"])
                         broadcast(room_id, {"type": "participant_left", "participant_id": target})
                     else:
                         raise SignalError("Unknown message type")
-                except (json.JSONDecodeError, SignalError, ValidationError) as exc:
+                except (json.JSONDecodeError, SignalError, TypeError, ValueError) as exc:
                     send(ws, {"type": "error", "code": "invalid_message", "message": str(exc)})
         finally:
-            if room_id and participant_id:
-                room_store.leave(room_id, participant_id)
-                broadcast(room_id, {
-                    "type": "participant_left",
-                    "participant_id": participant_id,
-                }, exclude=ws)
+            if room_id and participant_id and room_store.leave(room_id, participant_id, ws):
+                with limit_lock:
+                    limiters.pop(participant_id, None)
+                broadcast(room_id, {"type": "participant_left", "participant_id": participant_id})
+                if room_store.is_host(room_id, participant_id):
+                    broadcast(room_id, {"type": "host_disconnected"})

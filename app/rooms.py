@@ -1,3 +1,4 @@
+import hmac
 import threading
 import time
 from collections import deque
@@ -14,15 +15,16 @@ class RoomStore:
         self.chat_limit = chat_limit
         self.ttl_seconds = ttl_minutes * 60
 
-    def create(self, password="", display_name="Host"):
+    def create(self, password=""):
         with self.lock:
             if len(self.rooms) >= self.max_rooms:
                 self.cleanup()
+            if len(self.rooms) >= self.max_rooms:
+                raise RuntimeError("Maximum number of active rooms reached")
             room_id = random_room_id()
             while room_id in self.rooms:
                 room_id = random_room_id()
             host_token = random_token()
-            reconnect_token = random_token()
             self.rooms[room_id] = {
                 "id": room_id,
                 "password": password,
@@ -52,59 +54,169 @@ class RoomStore:
                 del self.rooms[rid]
             return len(expired)
 
-    def join(self, room_id, display_name, password, ws, reconnect_token=None):
+    def join(self, room_id, display_name, password, ws, host_token=None, reconnect_token=None):
         with self.lock:
             room = self.rooms.get(room_id)
             if not room:
                 return None, "Room not found"
-            if room["password"] and room["password"] != password:
+            if not hmac.compare_digest(room["password"].encode(), password.encode()):
                 return None, "Incorrect room password"
-            if len(room["participants"]) >= self.max_participants:
-                return None, "Room is full"
-            participant_id = reconnect_token or random_token()
-            room["participants"][participant_id] = {
-                "id": participant_id,
-                "name": display_name[:24],
-                "ws": ws,
-                "joined_at": time.time(),
-                "heartbeat": time.time(),
-                "connected": True,
-                "rate": None,
-            }
-            if room["host_id"] is None:
-                room["host_id"] = participant_id
-            room["updated_at"] = time.time()
-            return participant_id, None
 
-    def leave(self, room_id, participant_id):
+            is_host = (
+                isinstance(host_token, str)
+                and host_token.isascii()
+                and hmac.compare_digest(room["host_token"], host_token)
+            )
+            participant = None
+            if reconnect_token:
+                if not isinstance(reconnect_token, str) or not reconnect_token.isascii():
+                    return None, "Invalid reconnect token"
+                participant = next(
+                    (
+                        item for item in room["participants"].values()
+                        if hmac.compare_digest(item["reconnect_token"], reconnect_token)
+                    ),
+                    None,
+                )
+                if participant is None and not is_host:
+                    return None, "Invalid reconnect token"
+            elif host_token and not is_host:
+                return None, "Invalid host token"
+
+            if is_host and room["host_id"] in room["participants"]:
+                participant = room["participants"][room["host_id"]]
+
+            connected_count = sum(item["connected"] for item in room["participants"].values())
+            if (participant is None or not participant["connected"]) and connected_count >= self.max_participants:
+                return None, "Room is full"
+
+            now = time.time()
+            if participant is None:
+                participant_id = random_token()
+                participant = {
+                    "id": participant_id,
+                    "reconnect_token": random_token(),
+                    "name": display_name[:24],
+                    "joined_at": now,
+                    "connected": False,
+                    "ws": None,
+                }
+                room["participants"][participant_id] = participant
+            participant["name"] = display_name[:24]
+            participant["ws"] = ws
+            participant["connected"] = True
+            participant["heartbeat"] = now
+            if is_host:
+                room["host_id"] = participant["id"]
+            room["updated_at"] = now
+            return {
+                "id": participant["id"],
+                "reconnect_token": participant["reconnect_token"],
+                "is_host": is_host or room["host_id"] == participant["id"],
+            }, None
+
+    def leave(self, room_id, participant_id, ws=None):
         with self.lock:
             room = self.rooms.get(room_id)
             if not room:
-                return
-            participant = room["participants"].pop(participant_id, None)
+                return False
+            participant = room["participants"].get(participant_id)
+            if not participant or (ws is not None and participant["ws"] is not ws):
+                return False
+            participant["connected"] = False
+            participant["ws"] = None
             room["updated_at"] = time.time()
-            if room["host_id"] == participant_id:
-                room["host_id"] = None
-                for pid in room["participants"]:
-                    room["host_id"] = pid
-                    break
+            return True
+
+    def participant(self, room_id, participant_id):
+        with self.lock:
+            room = self.rooms.get(room_id)
+            participant = room["participants"].get(participant_id) if room else None
+            if not participant or not participant["connected"]:
+                return None
+            return {
+                "id": participant["id"],
+                "name": participant["name"],
+                "ws": participant["ws"],
+            }
+
+    def connected_participants(self, room_id):
+        with self.lock:
+            room = self.rooms.get(room_id)
+            if not room:
+                return []
+            return [
+                {"id": item["id"], "name": item["name"]}
+                for item in room["participants"].values()
+                if item["connected"]
+            ]
+
+    def connected_sockets(self, room_id):
+        with self.lock:
+            room = self.rooms.get(room_id)
+            if not room:
+                return []
+            return [
+                {"id": item["id"], "ws": item["ws"]}
+                for item in room["participants"].values()
+                if item["connected"]
+            ]
 
     def is_host(self, room_id, participant_id):
         with self.lock:
             room = self.rooms.get(room_id)
             return bool(room and room["host_id"] == participant_id)
 
+    def touch_heartbeat(self, room_id, participant_id):
+        with self.lock:
+            room = self.rooms.get(room_id)
+            participant = room["participants"].get(participant_id) if room else None
+            if not participant or not participant["connected"]:
+                return False
+            participant["heartbeat"] = time.time()
+            return True
+
+    def update_playback(self, room_id, participant_id, state, position, wall_time, seq, media_id):
+        with self.lock:
+            room = self.rooms.get(room_id)
+            if not room or room["host_id"] != participant_id:
+                return None, "Only the host may control playback"
+            if seq <= room["playback"]["seq"]:
+                return None, "Stale playback command"
+            room["playback"] = {
+                "state": state,
+                "position": position,
+                "wall_time": wall_time,
+                "seq": seq,
+                "media_id": media_id,
+            }
+            room["updated_at"] = time.time()
+            return dict(room["playback"]), None
+
     def add_chat(self, room_id, participant_id, text):
         with self.lock:
             room = self.rooms.get(room_id)
-            if not room or participant_id not in room["participants"]:
+            participant = room["participants"].get(participant_id) if room else None
+            if not participant or not participant["connected"]:
                 return None
             message = {
                 "sender": participant_id,
-                "name": room["participants"][participant_id]["name"],
+                "name": participant["name"],
                 "text": text,
                 "timestamp": time.time(),
             }
             room["chat"].append(message)
             room["updated_at"] = time.time()
             return message
+
+    def snapshot(self, room_id):
+        with self.lock:
+            room = self.rooms.get(room_id)
+            if not room:
+                return None
+            return {
+                "host_id": room["host_id"],
+                "playback": dict(room["playback"]),
+                "chat": list(room["chat"]),
+                "participants": self.connected_participants(room_id),
+            }

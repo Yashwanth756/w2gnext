@@ -26,9 +26,12 @@ Deploy [render.yaml](render.yaml) as one Render Python Web Service. Keep exactly
 
 ```bash
 pytest
+npm ci
+npx playwright install chromium
+npm run test:browser
 ```
 
-Browser tests require Playwright plus real HTTPS/device testing. The repository includes unit and route tests; WebRTC behavior is also described in the test matrix.
+The browser test launches one Gunicorn worker and two Chromium clients with fake microphone/camera devices. It verifies live microphone and movie audio tracks, remote camera and movie video, chat, and host authorization. It does not replace testing on physical phones, public networks, or a forced TURN relay.
 
 ## Documentation
 
@@ -42,4 +45,4 @@ Browser tests require Playwright plus real HTTPS/device testing. The repository 
 
 ## Honest limitations
 
-Native `<video>` codec support and mobile `captureStream()` support vary by browser. MP4/H.264/AAC is the most reliable path. Unusual containers can use the lazy, local FFmpeg WebAssembly worker, but phone CPU/RAM and real-time transcoding are constrained. iOS Safari may not expose `captureStream()`; a tested desktop tab-sharing fallback should be used only where available. TURN is needed for restrictive NATs and is a bandwidth-costing external service. No codec or synchronization guarantee is made.
+Native `<video>` codec support and `captureStream()` support vary by browser. The current implementation supports files the browser can decode and capture; local remuxing/transcoding is not implemented. MP4/H.264/AAC is the recommended input. Unsupported files fail with an actionable message instead of being uploaded or silently converted. iOS Safari may not expose `captureStream()`; it has not been verified on a physical iPhone. TURN is needed for restrictive NATs and is a bandwidth-costing external service. No codec, network, or synchronization guarantee is made.

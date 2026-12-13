@@ -1,0 +1,152 @@
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+import pytest
+from simple_websocket import Client
+
+
+@pytest.fixture(scope="module")
+def signaling_server():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    origin = f"http://127.0.0.1:{port}"
+    env = os.environ.copy()
+    env["APP_ORIGIN"] = origin
+    process = subprocess.Popen(
+        [
+            sys.executable, "-m", "gunicorn", "wsgi:app",
+            "--bind", f"127.0.0.1:{port}",
+            "--workers", "1",
+            "--worker-class", "gthread",
+            "--threads", "20",
+            "--log-level", "error",
+        ],
+        cwd=os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                pytest.fail("Gunicorn exited before becoming ready")
+            try:
+                with urllib.request.urlopen(f"{origin}/health", timeout=0.5) as response:
+                    if response.status == 200:
+                        break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            pytest.fail("Gunicorn did not become ready")
+        yield origin
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def receive_json(client):
+    message = client.receive(timeout=3)
+    assert message is not None
+    return json.loads(message)
+
+
+def test_websocket_join_chat_and_peer_signaling(signaling_server):
+    origin = signaling_server
+    with urllib.request.urlopen(
+        urllib.request.Request(
+            f"{origin}/api/rooms",
+            data=json.dumps({"password":"party"}).encode(),
+            headers={"Content-Type":"application/json"},
+            method="POST",
+        )
+    ) as response:
+        room = json.loads(response.read())
+
+    host = Client.connect(
+        origin.replace("http://", "ws://") + "/ws",
+        headers={"Origin":origin},
+    )
+    guest = None
+    try:
+        host.send(json.dumps({
+            "type":"join",
+            "room":room["room_id"],
+            "name":"Host",
+            "password":"party",
+            "host_token":room["host_token"],
+        }))
+        host_joined = receive_json(host)
+        assert host_joined["type"] == "joined"
+        assert host_joined["host"] is True
+
+        guest = Client.connect(
+            origin.replace("http://", "ws://") + "/ws",
+            headers={"Origin":origin},
+        )
+        guest.send(json.dumps({
+            "type":"join",
+            "room":room["room_id"],
+            "name":"Guest",
+            "password":"party",
+        }))
+        guest_joined = receive_json(guest)
+        assert guest_joined["type"] == "joined"
+        assert guest_joined["host"] is False
+        assert guest_joined["host_id"] == host_joined["participant_id"]
+        joined_notice = receive_json(host)
+        assert joined_notice["type"] == "participant_joined"
+
+        guest.send(json.dumps({"type":"chat", "text":"Can you hear me?"}))
+        assert receive_json(guest)["message"]["text"] == "Can you hear me?"
+        assert receive_json(host)["message"]["text"] == "Can you hear me?"
+
+        offer = {"type":"offer", "to":guest_joined["participant_id"],
+                 "sdp":{"type":"offer", "sdp":"test-offer"}}
+        host.send(json.dumps(offer))
+        received_offer = receive_json(guest)
+        assert received_offer["from"] == host_joined["participant_id"]
+        assert received_offer["sdp"] == offer["sdp"]
+
+        guest.send(json.dumps({
+            "type":"ice",
+            "to":host_joined["participant_id"],
+            "candidate":{"candidate":"candidate:test"},
+        }))
+        received_candidate = receive_json(host)
+        assert received_candidate["type"] == "ice"
+        assert received_candidate["from"] == guest_joined["participant_id"]
+
+        guest.send(json.dumps({
+            "type":"playback",
+            "state":"pause",
+            "seq":1,
+            "position":0,
+            "wall_time":time.time(),
+        }))
+        assert receive_json(guest)["code"] == "invalid_message"
+        host.send(json.dumps({
+            "type":"playback",
+            "state":"play",
+            "seq":1,
+            "position":12.5,
+            "wall_time":time.time(),
+        }))
+        assert receive_json(host)["state"] == "play"
+        playback = receive_json(guest)
+        assert playback["state"] == "play"
+        assert playback["position"] == 12.5
+    finally:
+        host.close()
+        if guest:
+            guest.close()

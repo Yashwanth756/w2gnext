@@ -1,114 +1,172 @@
 export class WebRtcMesh {
-  constructor({iceConfig, localStream, participantId, send}) {
+  constructor({iceConfig, participantId, send}) {
     this.iceConfig = iceConfig;
-    this.localStream = localStream;
     this.participantId = participantId;
     this.send = send;
     this.peers = new Map();
-    this.remoteStreams = new Map();
+    this.localTracks = new Map();
+    this.remoteRoles = new Map();
+    this.remoteTracks = new Map();
   }
 
   getPeer(peerId) {
     if (this.peers.has(peerId)) return this.peers.get(peerId);
+
     const peer = new RTCPeerConnection(this.iceConfig);
+    peer.polite = this.participantId.localeCompare(peerId) > 0;
+    peer.makingOffer = false;
+    peer.ignoreOffer = false;
+    peer.isSettingRemoteAnswerPending = false;
+    peer.iceRestarted = false;
+    peer.pendingCandidates = [];
     this.peers.set(peerId, peer);
-    const remote = new MediaStream();
-    this.remoteStreams.set(peerId, remote);
 
     peer.onicecandidate = event => {
       if (event.candidate) {
-        this.send({type:"ice", to:peerId, candidate:event.candidate});
+        this.send({
+          type: "ice",
+          to: peerId,
+          candidate: event.candidate.toJSON?.() || event.candidate,
+        });
       }
     };
     peer.ontrack = event => {
-      const stream = this.remoteStreams.get(peerId);
-      if (!stream.getTracks().some(track=>track.id===event.track.id)) {
-        stream.addTrack(event.track);
+      const stream = event.streams[0] || new MediaStream([event.track]);
+      const streamId = stream.id;
+      const tracks = this.remoteTracks.get(peerId) || new Map();
+      tracks.set(event.track.id, {track: event.track, stream});
+      this.remoteTracks.set(peerId, tracks);
+      this.dispatchTrack(peerId, event.track, stream, this.remoteRoles.get(peerId)?.get(streamId));
+    };
+    peer.onnegotiationneeded = async () => {
+      try {
+        peer.makingOffer = true;
+        if (peer.signalingState !== "stable") return;
+        await peer.setLocalDescription();
+        this.send({type: peer.localDescription.type, to: peerId, sdp: peer.localDescription});
+      } catch (error) {
+        window.dispatchEvent(new CustomEvent("webrtc-error", {detail:{peerId, error}}));
+      } finally {
+        peer.makingOffer = false;
       }
-      const sourceStream = event.streams?.[0] || stream;
-      window.dispatchEvent(new CustomEvent("remote-stream", {
-        detail:{peerId, stream:sourceStream, track:event.track}
-      }));
     };
     peer.onconnectionstatechange = () => {
-      window.dispatchEvent(new CustomEvent("peer-state", {detail:{peerId, state:peer.connectionState}}));
-    };
-
-    if (this.localStream) {
-      this.localStream.getTracks().forEach(track=>peer.addTrack(track, this.localStream));
-    }
-    peer.onnegotiationneeded = async () => {
-      if (peer.signalingState !== "stable") return;
-      try {
-        const offer = await peer.createOffer();
-        await peer.setLocalDescription(offer);
-        this.send({type:"offer", to:peerId, sdp:peer.localDescription});
-      } catch (error) {
-        console.error("Negotiation failed", error);
+      window.dispatchEvent(new CustomEvent("peer-state", {
+        detail:{peerId, state:peer.connectionState},
+      }));
+      if (peer.connectionState === "failed" && !peer.polite &&
+          !peer.iceRestarted && peer.signalingState === "stable") {
+        peer.iceRestarted = true;
+        peer.restartIce();
       }
     };
+
+    for (const {track, stream, role} of this.localTracks.values()) {
+      this.announceRole(peerId, stream, role);
+      peer.addTrack(track, stream);
+    }
     return peer;
   }
 
-  async handleOffer(from, sdp) {
-    const peer = this.getPeer(from);
-    await peer.setRemoteDescription(sdp);
-    const answer = await peer.createAnswer();
-    await peer.setLocalDescription(answer);
-    this.send({type:"answer", to:from, sdp:peer.localDescription});
+  announceRole(peerId, stream, role) {
+    this.send({type:"media_role", to:peerId, stream_id:stream.id, role});
   }
 
-  async handleAnswer(from, sdp) {
+  dispatchTrack(peerId, track, stream, role) {
+    window.dispatchEvent(new CustomEvent("remote-track", {
+      detail:{peerId, track, stream, role:role || "unknown"},
+    }));
+  }
+
+  setRemoteRole(peerId, streamId, role) {
+    const roles = this.remoteRoles.get(peerId) || new Map();
+    roles.set(streamId, role);
+    this.remoteRoles.set(peerId, roles);
+    for (const {track, stream} of this.remoteTracks.get(peerId)?.values() || []) {
+      if (stream.id === streamId) this.dispatchTrack(peerId, track, stream, role);
+    }
+  }
+
+  async addPendingIce(peer) {
+    const candidates = peer.pendingCandidates.splice(0);
+    for (const candidate of candidates) {
+      await peer.addIceCandidate(candidate);
+    }
+  }
+
+  async handleDescription(from, description) {
     const peer = this.getPeer(from);
-    if (peer.signalingState === "have-local-offer") {
-      await peer.setRemoteDescription(sdp);
+    const readyForOffer = !peer.makingOffer &&
+      (peer.signalingState === "stable" || peer.isSettingRemoteAnswerPending);
+    const collision = description.type === "offer" && !readyForOffer;
+    peer.ignoreOffer = !peer.polite && collision;
+    if (peer.ignoreOffer) return;
+
+    if (collision && peer.polite) {
+      await peer.setLocalDescription({type:"rollback"});
+    }
+    peer.isSettingRemoteAnswerPending = description.type === "answer";
+    try {
+      await peer.setRemoteDescription(description);
+    } finally {
+      peer.isSettingRemoteAnswerPending = false;
+    }
+    await this.addPendingIce(peer);
+
+    if (description.type === "offer") {
+      await peer.setLocalDescription();
+      this.send({type:"answer", to:from, sdp:peer.localDescription});
     }
   }
 
   async handleIce(from, candidate) {
     const peer = this.getPeer(from);
+    if (!candidate) return;
     if (peer.remoteDescription) {
-      await peer.addIceCandidate(candidate);
+      try {
+        await peer.addIceCandidate(candidate);
+      } catch (error) {
+        if (!peer.ignoreOffer) throw error;
+      }
     } else {
-      peer.pendingCandidates ||= [];
       peer.pendingCandidates.push(candidate);
     }
   }
 
-  async addPendingIce(peer) {
-    for (const candidate of peer.pendingCandidates || []) {
-      await peer.addIceCandidate(candidate);
+  addLocalTracks(stream, role) {
+    for (const track of stream.getTracks()) {
+      this.localTracks.set(track.id, {track, stream, role});
     }
-    peer.pendingCandidates = [];
-  }
-
-  addLocalTracks(stream) {
-    this.localStream = stream;
-    for (const peer of this.peers.values()) {
+    for (const [peerId, peer] of this.peers) {
       const existing = new Set(peer.getSenders().map(sender=>sender.track?.id));
       for (const track of stream.getTracks()) {
-        if (!existing.has(track.id)) peer.addTrack(track, stream);
+        if (!existing.has(track.id)) {
+          this.announceRole(peerId, stream, role);
+          peer.addTrack(track, stream);
+        }
       }
     }
   }
 
-  replaceTrack(oldTrack, newTrack, stream) {
-    for (const peer of this.peers.values()) {
-      const sender = peer.getSenders().find(item=>item.track?.id===oldTrack?.id);
-      if (sender) sender.replaceTrack(newTrack);
-      else if (newTrack) peer.addTrack(newTrack, stream);
+  setTrackEnabled(role, enabled) {
+    for (const {track, role:trackRole} of this.localTracks.values()) {
+      if (trackRole === role) {
+        track.enabled = enabled;
+      }
     }
   }
 
   close(peerId) {
-    const peer = this.peers.get(peerId);
-    if (peer) peer.close();
+    this.peers.get(peerId)?.close();
     this.peers.delete(peerId);
-    this.remoteStreams.delete(peerId);
+    this.remoteRoles.delete(peerId);
+    this.remoteTracks.delete(peerId);
   }
 
   closeAll() {
     for (const peer of this.peers.values()) peer.close();
     this.peers.clear();
+    this.remoteRoles.clear();
+    this.remoteTracks.clear();
   }
 }

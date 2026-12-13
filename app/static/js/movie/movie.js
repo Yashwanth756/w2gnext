@@ -1,5 +1,4 @@
 import { inspectFile, qualityAdvice } from "../media_compat.js";
-import { LocalTranscoder } from "../transcode_workers/transcode.js";
 
 export class MovieManager {
   constructor(video) {
@@ -9,27 +8,31 @@ export class MovieManager {
   }
 
   async load(file) {
-    const videoProbe = document.createElement("video");
-    const unusualContainer = ["mkv","avi","wmv","flv","ts","m2ts"].includes(
-      (file.name.split(".").pop() || "").toLowerCase()
-    );
-    if (unusualContainer && typeof Worker === "function") {
-      const canPlay = videoProbe.canPlayType(file.type || "video/mp4");
-      if (!canPlay) {
-        const transcoder = new LocalTranscoder();
-        const blob = await transcoder.convert(file, "transcode", progress=>{
-          window.dispatchEvent(new CustomEvent("conversion-progress", {detail:{progress}}));
-        });
-        transcoder.terminate();
-        file = new File([blob], "converted.mp4", {type:"video/mp4"});
-      }
-    }
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
     this.objectUrl = URL.createObjectURL(file);
     this.video.src = this.objectUrl;
     this.video.muted = true;
     this.video.playsInline = true;
-    await this.video.play().catch(() => {});
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(()=>reject(new Error("Timed out while opening this movie")), 30000);
+      const cleanup = () => {
+        clearTimeout(timeout);
+        this.video.removeEventListener("loadeddata", onLoaded);
+        this.video.removeEventListener("error", onError);
+      };
+      const onLoaded = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = () => {
+        cleanup();
+        reject(new Error("This browser cannot decode this file. Try MP4 with H.264/AAC."));
+      };
+      this.video.addEventListener("loadeddata", onLoaded, {once:true});
+      this.video.addEventListener("error", onError, {once:true});
+      this.video.load();
+    });
+    await this.video.play();
     const info = await inspectFile(file);
     return {info, advice: qualityAdvice(info)};
   }
@@ -44,6 +47,9 @@ export class MovieManager {
     if (!stream) {
       if (navigator.mediaDevices?.getDisplayMedia) {
         throw new Error("captureStream is unavailable. Use desktop tab sharing with 'Share tab audio'.");
+      }
+      if (!stream.getVideoTracks().length) {
+        throw new Error("The browser did not provide a movie video track.");
       }
       throw new Error("This browser cannot capture local playback for WebRTC.");
     }

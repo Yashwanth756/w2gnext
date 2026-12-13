@@ -1,5 +1,6 @@
 :root { color-scheme: dark; --bg:#090b10; --panel:#12151d; --text:#f7f8fb; --muted:#9ba3b4; --accent:#ff4d67; --green:#55d6a5; }
 * { box-sizing:border-box; }
+[hidden] { display:none !important; }
 body { margin:0; font-family:Inter,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
 button,input { font:inherit; }
 button { cursor:pointer; }
@@ -49,6 +50,7 @@ input:focus { border-color:var(--accent); }
 .compatibility p { color:var(--muted); margin:6px 0 0; }
 .toast { position:fixed; z-index:50; left:50%; bottom:80px; transform:translate(-50%,20px); opacity:0; max-width:calc(100% - 24px); border-radius:12px; background:#f7f8fb; color:#090b10; padding:10px 14px; transition:.2s; pointer-events:none; }
 .toast.show { opacity:1; transform:translate(-50%,0); }
+#remote-audio { position:fixed; width:1px; height:1px; opacity:0; pointer-events:none; }
 @media (min-width:800px) {
   .room-shell { grid-template-columns:minmax(0,1fr) 180px; grid-template-rows:auto minmax(300px,1fr) auto; gap:12px; max-width:1280px; margin:auto; }
   .room-header { grid-column:1/-1; }
