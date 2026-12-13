@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<main class="home-shell">
+  <section class="brand-card">
+    <div class="brand-mark" aria-hidden="true">▶</div>
+    <p class="eyebrow">PRIVATE WATCH PARTY</p>
+    <h1>Watch together.<br><span>Stay close.</span></h1>
+    <p class="lede">Your movie stays on the host device. Voice, video, and chat travel only with WebRTC.</p>
+  </section>
+  <section class="create-card" aria-labelledby="create-title">
+    <h2 id="create-title">Start a room</h2>
+    <label for="display-name">Your name</label>
+    <input id="display-name" maxlength="24" autocomplete="nickname" value="Host">
+    <label for="room-password">Room password <span>(optional)</span></label>
+    <input id="room-password" type="password" maxlength="128" autocomplete="off">
+    <button id="create-room" class="primary">Create private room</button>
+  </section>
+</main>
+{% endblock %}
+{% block scripts %}
+<script type="module" src="{{ url_for('static', filename='js/index.js') }}"></script>
+{% endblock %}

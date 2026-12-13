@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Watch Room{% endblock %}
+{% block content %}
+<main class="room-shell" data-room="{{ room_id }}" data-ice="{{ ice_config }}">
+  <header class="room-header">
+    <div>
+      <p class="eyebrow">ROOM {{ room_id }}</p>
+      <h1 id="room-title">Watch party</h1>
+    </div>
+    <button id="invite-button" class="icon-button" aria-label="Copy invitation">↗</button>
+  </header>
+
+  <section class="stage" id="stage">
+    <video id="movie-video" playsinline autoplay muted></video>
+    <div id="stage-empty" class="stage-empty">
+      <div class="brand-mark">▶</div>
+      <h2 id="stage-status">Waiting for the host</h2>
+      <p id="stage-detail">The host selects a local movie. It is never uploaded.</p>
+      <label id="host-file-label" class="primary file-button" hidden>
+        Choose a movie
+        <input id="host-file" type="file" accept="video/*,.mkv,.avi,.mov,.wmv,.flv,.ts,.m2ts">
+      </label>
+    </div>
+    <div class="movie-controls" id="movie-controls" hidden>
+      <button id="play-button" aria-label="Play">▶</button>
+      <input id="seek-bar" type="range" min="0" max="100" value="0" aria-label="Movie position">
+      <span id="time-label">0:00 / 0:00</span>
+    </div>
+  </section>
+
+  <section class="participants" id="participant-tiles" aria-label="Participants"></section>
+
+  <nav class="call-bar" aria-label="Call controls">
+    <button id="mic-button" class="call-button active" aria-label="Microphone">🎙</button>
+    <button id="camera-button" class="call-button" aria-label="Camera">▣</button>
+    <button id="chat-button" class="call-button" aria-label="Chat">•••</button>
+    <button id="audio-button" class="call-button" aria-label="Enable audio">♪</button>
+  </nav>
+
+  <aside id="chat-panel" class="chat-panel" aria-label="Chat" hidden>
+    <header><h2>Chat</h2><button id="chat-close" aria-label="Close chat">×</button></header>
+    <div id="chat-messages" class="chat-messages"></div>
+    <form id="chat-form">
+      <input id="chat-input" maxlength="500" autocomplete="off" placeholder="Message">
+      <button type="submit">Send</button>
+    </form>
+  </aside>
+
+  <section id="compatibility" class="compatibility" hidden>
+    <strong id="compatibility-title">Movie compatibility</strong>
+    <p id="compatibility-detail"></p>
+  </section>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</main>
+{% endblock %}
+{% block scripts %}
+<script type="module" src="{{ url_for('static', filename='js/room.js') }}"></script>
+{% endblock %}

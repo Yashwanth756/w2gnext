@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: watch-together
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn wsgi:app --bind 0.0.0.0:$PORT --workers 1 --worker-class gthread --threads 20 --timeout 120 --keep-alive 5
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: APP_ORIGIN
+        sync: false
+      - key: MAX_ROOM_SIZE
+        value: 4
+      - key: ROOM_TTL_MINUTES
+        value: 240
+      - key: MAX_CHAT_MESSAGES
+        value: 200
