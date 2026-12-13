@@ -12,6 +12,12 @@ const port = await new Promise((resolve, reject)=>{
   });
 });
 const origin = `http://127.0.0.1:${port}`;
+async function showControls(page) {
+  if (!await page.locator("#movie-controls").isVisible()) {
+    await page.locator("#stage").click();
+  }
+  await page.locator("#movie-controls").waitFor({state:"visible"});
+}
 const app = spawn(
   ".venv/bin/python",
   ["-m","gunicorn","wsgi:app","--bind",`127.0.0.1:${port}`,"--workers","1",
@@ -107,35 +113,90 @@ try {
     null,
     {timeout:20000},
   );
+  await showControls(host);
+  await showControls(guest);
   await host.locator("#audio-button").click();
   await guest.locator("#audio-button").click();
   await host.waitForFunction(()=>!document.querySelector("#remote-audio").paused);
   await guest.waitForFunction(()=>!document.querySelector("#remote-audio").paused);
   await host.locator("#mic-button").click();
   assert.equal(await host.locator("#mic-button").getAttribute("aria-label"), "Unmute microphone");
+  await host.locator("#stage").click();
+  await host.locator("#movie-controls").waitFor({state:"hidden"});
+  assert.equal(await host.locator("#mic-button").isHidden(), true);
+  assert.equal(await host.locator("#chat-button").isHidden(), true);
+  await showControls(host);
   await host.locator("#mic-button").click();
   assert.equal(await host.locator("#mic-button").getAttribute("aria-label"), "Mute microphone");
 
+  await showControls(guest);
   await guest.locator("#camera-button").click();
-  await guest.locator("#camera-overlay").waitFor({state:"visible",timeout:5000});
-  assert.equal(await guest.locator("#camera-overlay").evaluate(element=>getComputedStyle(element).resize), "both");
-  const cameraHandle = await guest.locator("#camera-drag-handle").boundingBox();
+  await guest.waitForFunction(
+    ()=>[...document.querySelector("#camera-select").options].some(option=>option.text === "Guest"),
+    null,
+    {timeout:5000},
+  );
+  await guest.locator("#camera-select").selectOption({label:"Guest"});
+  const guestCameraOverlay = guest.locator("#camera-overlays .camera-overlay");
+  await guestCameraOverlay.waitFor({state:"visible",timeout:5000});
+  assert.equal(await guestCameraOverlay.evaluate(element=>getComputedStyle(element).resize), "both");
+  const cameraHandle = await guestCameraOverlay.locator("header").boundingBox();
   await guest.mouse.move(cameraHandle.x + 80, cameraHandle.y + 15);
   await guest.mouse.down();
   await guest.mouse.move(cameraHandle.x + 120, cameraHandle.y + 45);
   await guest.mouse.up();
-  assert.notEqual(await guest.locator("#camera-overlay").evaluate(element=>element.style.left), "");
-  await guest.locator("#camera-hide-button").click();
-  assert.equal(await guest.locator("#camera-overlay").isHidden(), true);
-  await guest.locator("#camera-show-button").click();
-  assert.equal(await guest.locator("#camera-overlay").isVisible(), true);
+  const guestCameraLeft = await guestCameraOverlay.evaluate(element=>element.style.left);
+  assert.notEqual(guestCameraLeft, "");
+  await guestCameraOverlay.locator("header button").click();
+  assert.equal(await guestCameraOverlay.isHidden(), true);
+  await guest.locator("#camera-select").selectOption({label:"Guest"});
+  assert.equal(await guestCameraOverlay.isVisible(), true);
   await host.waitForFunction(
     ()=>[...document.querySelectorAll(".participant video")]
       .some(video=>video.srcObject?.getVideoTracks().length > 0),
     null,
     {timeout:20000},
   );
+  await showControls(host);
+  await host.locator("#camera-button").click();
+  await host.waitForFunction(
+    ()=>[...document.querySelector("#camera-select").options].some(option=>option.text === "Guest"),
+    null,
+    {timeout:20000},
+  );
+  await host.locator("#camera-select").selectOption({label:"Guest"});
+  const remoteCameraId = await host.locator("#camera-select").inputValue();
+  const remoteCameraOverlay = host.locator(
+    `#camera-overlays .camera-overlay[data-camera-id="${remoteCameraId}"]`,
+  );
+  await remoteCameraOverlay.waitFor({state:"visible",timeout:5000});
+  await host.waitForFunction(
+    ()=>document.querySelector("#camera-overlays .camera-overlay video")
+      ?.srcObject?.getVideoTracks().length === 1,
+  );
+  const remoteCameraHandle = await remoteCameraOverlay.locator("header").boundingBox();
+  await host.mouse.move(remoteCameraHandle.x + 80, remoteCameraHandle.y + 15);
+  await host.mouse.down();
+  await host.mouse.move(remoteCameraHandle.x + 120, remoteCameraHandle.y + 45);
+  await host.mouse.up();
+  const remoteCameraLeft = await remoteCameraOverlay.evaluate(element=>element.style.left);
+  assert.notEqual(remoteCameraLeft, "");
+  const beforeResize = await remoteCameraOverlay.boundingBox();
+  await host.mouse.move(beforeResize.x + beforeResize.width - 3, beforeResize.y + beforeResize.height - 3);
+  await host.mouse.down();
+  await host.mouse.move(beforeResize.x + beforeResize.width + 24, beforeResize.y + beforeResize.height + 24);
+  await host.mouse.up();
+  const afterResize = await remoteCameraOverlay.boundingBox();
+  assert.ok(afterResize.width > beforeResize.width || afterResize.height > beforeResize.height);
+  await host.locator("#camera-select").selectOption({label:"Host"});
+  assert.equal(await remoteCameraOverlay.isHidden(), true);
+  assert.equal(await host.locator("#camera-overlays .camera-overlay:visible").count(), 1);
+  await host.locator("#camera-select").selectOption({label:"Guest"});
+  assert.equal(await remoteCameraOverlay.evaluate(element=>element.style.left), remoteCameraLeft);
+  assert.equal(await host.locator("#camera-overlays .camera-overlay:visible").count(), 1);
 
+  await showControls(guest);
+  await showControls(host);
   await guest.locator("#chat-button").click();
   await host.locator("#chat-button").click();
   await guest.locator("#chat-input").fill("browser test chat");
@@ -207,6 +268,7 @@ try {
     null,
     {timeout:20000},
   );
+  await showControls(host);
   await host.locator("#audio-button").click();
   const movieAudioRms = await guest.evaluate(async ()=>{
     const track = document.querySelector("#movie-audio").srcObject.getAudioTracks()[0];
@@ -226,6 +288,7 @@ try {
   });
   assert.ok(movieAudioRms > 0.01, `movie audio should contain a signal, got RMS ${movieAudioRms}`);
 
+  await showControls(guest);
   await guest.waitForFunction(()=>!document.querySelector("#play-button").disabled);
   await guest.locator("#play-button").click();
   await host.waitForFunction(()=>document.querySelector("#movie-source").paused, null, {timeout:5000});
@@ -245,6 +308,7 @@ try {
   await host.locator("#participants-button").click();
   assert.equal(await host.locator(".room-shell").evaluate(element=>element.classList.contains("hide-participants")), true);
   await host.locator("#participants-button").click();
+  await showControls(host);
   await host.locator("#chat-button").click();
   assert.equal(await host.locator("#chat-panel").evaluate(element=>getComputedStyle(element).resize), "both");
   const dragHandle = await host.locator("#chat-drag-handle").boundingBox();
@@ -254,6 +318,7 @@ try {
   await host.mouse.up();
   assert.notEqual(await host.locator("#chat-panel").evaluate(element=>element.style.left), "");
   await host.locator("#chat-close").click();
+  await showControls(host);
   await host.locator("#fullscreen-button").click();
   await host.waitForFunction(()=>document.fullscreenElement?.id === "stage", null, {timeout:5000});
   await host.locator("#fullscreen-button").click();

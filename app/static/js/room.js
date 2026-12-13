@@ -18,9 +18,8 @@ const stageStatus = document.querySelector("#stage-status");
 const stageDetail = document.querySelector("#stage-detail");
 const hostFileLabel = document.querySelector("#host-file-label");
 const controls = document.querySelector("#movie-controls");
-const cameraOverlay = document.querySelector("#camera-overlay");
-const cameraPreview = document.querySelector("#local-camera-preview");
-const cameraShowButton = document.querySelector("#camera-show-button");
+const cameraOverlays = document.querySelector("#camera-overlays");
+const cameraSelect = document.querySelector("#camera-select");
 const chatNotification = document.querySelector("#chat-notification");
 const micButton = document.querySelector("#mic-button");
 const cameraButton = document.querySelector("#camera-button");
@@ -58,11 +57,13 @@ let reconnectDelay = 1000;
 let manuallyClosed = false;
 let playbackState = {position:0, duration:0, state:"pause", seq:0};
 let playbackQueue = Promise.resolve();
-let controlsVisible = true;
+let controlsVisible = false;
 let controlsTimer = null;
 let chatCloseTimer = null;
 let chatNotificationTimer = null;
 const participantNames = new Map();
+const cameraFeeds = new Map();
+const hiddenCameraFeeds = new Set();
 const remoteAudioRouting = new Map();
 const remoteAudioByPeer = new Map();
 const heartbeatTimer = setInterval(() => send({type:"heartbeat", timestamp:Date.now()}), 15000);
@@ -76,11 +77,122 @@ function showToast(message) {
 
 function setMovieControlsVisible(visible) {
   clearTimeout(controlsTimer);
-  controlsVisible = Boolean(visible && presenterId);
+  controlsVisible = Boolean(visible);
   controls.hidden = !controlsVisible;
   if (controlsVisible) {
     controlsTimer = setTimeout(()=>setMovieControlsVisible(false), 4500);
   }
+}
+
+function selectCameraFeed(participantId) {
+  for (const [id, feed] of cameraFeeds) {
+    feed.overlay.hidden = !participantId
+      || (participantId === "all" ? hiddenCameraFeeds.has(id) : id !== participantId);
+  }
+}
+
+function updateCameraPicker() {
+  const selected = cameraSelect.value;
+  const available = [...cameraFeeds.entries()]
+    .filter(([, feed])=>feed.track.readyState === "live" && feed.track.enabled);
+  const nameCounts = new Map();
+  for (const [, feed] of available) {
+    nameCounts.set(feed.name, (nameCounts.get(feed.name) || 0) + 1);
+  }
+  cameraSelect.replaceChildren(
+    new Option("All camera feeds", "all"),
+    new Option("No camera overlay", ""),
+  );
+  for (const [id, feed] of available) {
+    const label = nameCounts.get(feed.name) > 1 ? `${feed.name} #${id.slice(0,4)}` : feed.name;
+    cameraSelect.add(new Option(label, id));
+  }
+  const stillAvailable = selected === "all" || available.some(([id])=>id === selected);
+  cameraSelect.value = stillAvailable ? selected : "all";
+  cameraSelect.disabled = available.length === 0;
+  selectCameraFeed(cameraSelect.value);
+}
+
+function attachCameraDrag(overlay, handle) {
+  handle.addEventListener("pointerdown", event=>{
+    if (event.target.closest("button")) return;
+    const bounds = overlay.getBoundingClientRect();
+    const stageBounds = stage.getBoundingClientRect();
+    const offsetX = event.clientX - bounds.left;
+    const offsetY = event.clientY - bounds.top;
+    handle.setPointerCapture(event.pointerId);
+    const move = moveEvent=>{
+      const left = Math.max(0, Math.min(stage.clientWidth - overlay.offsetWidth, moveEvent.clientX - stageBounds.left - offsetX));
+      const top = Math.max(0, Math.min(stage.clientHeight - overlay.offsetHeight, moveEvent.clientY - stageBounds.top - offsetY));
+      overlay.style.left = `${left}px`;
+      overlay.style.top = `${top}px`;
+      overlay.style.right = "auto";
+    };
+    const finish = ()=>{
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", finish);
+      handle.removeEventListener("pointercancel", finish);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", finish);
+    handle.addEventListener("pointercancel", finish);
+  });
+}
+
+function upsertCameraFeed(id, label, stream, track) {
+  let feed = cameraFeeds.get(id);
+  if (!feed) {
+    const overlay = document.createElement("article");
+    overlay.className = "camera-overlay";
+    overlay.dataset.cameraId = id;
+    const header = document.createElement("header");
+    const title = document.createElement("span");
+    const hideButton = document.createElement("button");
+    hideButton.type = "button";
+    hideButton.setAttribute("aria-label", "Hide this camera feed");
+    hideButton.textContent = "×";
+    const video = document.createElement("video");
+    const index = cameraFeeds.size;
+    overlay.style.left = index % 2 === 0 ? "3%" : "52%";
+    overlay.style.top = index < 2 ? "3%" : "52%";
+    overlay.style.right = "auto";
+    video.autoplay = true;
+    video.playsInline = true;
+    video.muted = true;
+    header.append(title, hideButton);
+    overlay.append(header, video);
+    cameraOverlays.append(overlay);
+    feed = {overlay, title, video, track, name:label};
+    cameraFeeds.set(id, feed);
+    attachCameraDrag(overlay, header);
+    hideButton.addEventListener("click", ()=>{
+      if (cameraSelect.value === "all") {
+        hiddenCameraFeeds.add(id);
+        selectCameraFeed("all");
+      } else if (cameraSelect.value === id) {
+        cameraSelect.value = "";
+        selectCameraFeed("");
+      }
+    });
+    track.addEventListener("ended", ()=>removeCameraFeed(id), {once:true});
+  }
+  feed.name = label;
+  feed.track = track;
+  feed.title.textContent = label;
+  feed.video.srcObject = stream;
+  feed.video.play().catch(()=>{});
+  updateCameraPicker();
+}
+
+function removeCameraFeed(id) {
+  const feed = cameraFeeds.get(id);
+  if (!feed) return;
+  if (cameraSelect.value === id) cameraSelect.value = "all";
+  hiddenCameraFeeds.delete(id);
+  feed.video.srcObject = null;
+  feed.overlay.remove();
+  cameraFeeds.delete(id);
+  updateCameraPicker();
 }
 
 function openChat() {
@@ -209,7 +321,7 @@ function addTile(id, label, stream) {
 
 function updatePresenterStatus() {
   const hasPresenter = Boolean(presenterId);
-  setMovieControlsVisible(hasPresenter);
+  setMovieControlsVisible(hasPresenter || controlsVisible);
   if (!hasPresenter) {
     stageEmpty.hidden = false;
     stageStatus.textContent = "Choose a movie to share";
@@ -260,8 +372,10 @@ async function toggleCamera() {
       cameraButton.setAttribute("aria-label", track.enabled ? "Turn camera off" : "Turn camera on");
       if (track.enabled) {
         addTile(participantId, name, cameraStream);
+        upsertCameraFeed(participantId, name, cameraStream, track);
       } else {
         document.querySelector(`[data-participant="${CSS.escape(participantId)}"]`)?.remove();
+        updateCameraPicker();
       }
     }
     return;
@@ -272,11 +386,8 @@ async function toggleCamera() {
       audio:false,
     });
     mesh?.addLocalTracks(cameraStream, "camera");
-    cameraPreview.srcObject = cameraStream;
-    cameraOverlay.hidden = false;
-    cameraShowButton.hidden = true;
-    await cameraPreview.play().catch(()=>{});
     addTile(participantId, name, cameraStream);
+    upsertCameraFeed(participantId, name, cameraStream, cameraStream.getVideoTracks()[0]);
     cameraButton.classList.add("active");
     cameraButton.setAttribute("aria-label", "Turn camera off");
   } catch (error) {
@@ -387,6 +498,7 @@ async function handleMessage(payload) {
     }
     case "participant_left":
       document.querySelector(`[data-participant="${CSS.escape(payload.participant_id)}"]`)?.remove();
+      removeCameraFeed(payload.participant_id);
       mesh?.close(payload.participant_id);
       removeRemoteAudio(payload.participant_id);
       participantNames.delete(payload.participant_id);
@@ -543,7 +655,7 @@ async function broadcastMovie(file) {
     showLocalMovie();
     send({type:"presenter_claim"});
     isPresenter = true;
-    controls.hidden = false;
+    setMovieControlsVisible(true);
     mesh?.addLocalTracks(movieStream, "movie");
     await mesh?.setMovieQuality(qualitySelect.value);
     if (!movieStream.getAudioTracks().length) {
@@ -622,6 +734,10 @@ micButton.addEventListener("click", async ()=>{
   micButton.setAttribute("aria-label", enabled ? "Mute microphone" : "Unmute microphone");
 });
 cameraButton.addEventListener("click", toggleCamera);
+cameraSelect.addEventListener("change", ()=>{
+  if (cameraSelect.value === "all") hiddenCameraFeeds.clear();
+  selectCameraFeed(cameraSelect.value);
+});
 document.querySelector("#chat-button").addEventListener("click", openChat);
 document.querySelector("#chat-close").addEventListener("click", closeChat);
 document.querySelector("#chat-form").addEventListener("submit", event=>{
@@ -640,18 +756,10 @@ chatNotification.addEventListener("click", openChat);
 chatNotification.addEventListener("pointermove", resetChatNotificationTimer);
 controls.addEventListener("pointermove", ()=>setMovieControlsVisible(true));
 stage.addEventListener("click", event=>{
-  if (event.target.closest(".movie-controls, .call-bar, .chat-panel, .camera-overlay, .camera-show-button, .chat-notification")) {
+  if (event.target.closest(".movie-controls, .chat-panel, .camera-overlays, .chat-notification")) {
     return;
   }
-  if (presenterId) setMovieControlsVisible(!controlsVisible);
-});
-document.querySelector("#camera-hide-button").addEventListener("click", ()=>{
-  cameraOverlay.hidden = true;
-  cameraShowButton.hidden = !cameraStream;
-});
-cameraShowButton.addEventListener("click", ()=>{
-  cameraOverlay.hidden = false;
-  cameraShowButton.hidden = true;
+  setMovieControlsVisible(!controlsVisible);
 });
 document.querySelector("#audio-button").addEventListener("click", async ()=>{
   try {
@@ -719,31 +827,6 @@ chatDragHandle.addEventListener("pointerdown", event=>{
   chatDragHandle.addEventListener("pointercancel", finish);
 });
 
-const cameraDragHandle = document.querySelector("#camera-drag-handle");
-cameraDragHandle.addEventListener("pointerdown", event=>{
-  if (event.target.closest("button")) return;
-  const bounds = cameraOverlay.getBoundingClientRect();
-  const stageBounds = stage.getBoundingClientRect();
-  const offsetX = event.clientX - bounds.left;
-  const offsetY = event.clientY - bounds.top;
-  cameraDragHandle.setPointerCapture(event.pointerId);
-  const move = moveEvent=>{
-    const left = Math.max(0, Math.min(stage.clientWidth - cameraOverlay.offsetWidth, moveEvent.clientX - stageBounds.left - offsetX));
-    const top = Math.max(0, Math.min(stage.clientHeight - cameraOverlay.offsetHeight, moveEvent.clientY - stageBounds.top - offsetY));
-    cameraOverlay.style.left = `${left}px`;
-    cameraOverlay.style.top = `${top}px`;
-    cameraOverlay.style.right = "auto";
-  };
-  const finish = ()=>{
-    cameraDragHandle.removeEventListener("pointermove", move);
-    cameraDragHandle.removeEventListener("pointerup", finish);
-    cameraDragHandle.removeEventListener("pointercancel", finish);
-  };
-  cameraDragHandle.addEventListener("pointermove", move);
-  cameraDragHandle.addEventListener("pointerup", finish);
-  cameraDragHandle.addEventListener("pointercancel", finish);
-});
-
 window.addEventListener("remote-track", event=>{
   const {peerId, track, role} = event.detail;
   if (track.kind === "audio") routeRemoteAudio(peerId, track, role);
@@ -761,6 +844,7 @@ window.addEventListener("remote-track", event=>{
     const tile = addTile(peerId, label, tileStream);
     tile.querySelector("video").muted = true;
     tile.querySelector("video").play().catch(()=>{});
+    upsertCameraFeed(peerId, label, tileStream, track);
   }
 });
 
